@@ -1,15 +1,15 @@
 # ABI
 
-The contract between these binaries and their Go host, [gophper](https://github.com/mpyw/gophper).
+The contract between this PHP and its Go host, [gophper](https://github.com/mpyw/gophper).
 `phpwasm.ABIVersion` numbers it.
 
 > [!IMPORTANT]
 > Change `ABIVersion` whenever anything on this page changes.
-> Then update the host to match. It refuses binaries with another `ABIVersion`.
+> Then update the host to match. It refuses a PHP with another `ABIVersion`.
 
 ## Host functions
 
-All imports are from the module `gophper`.
+A host implements them as `base.GophperImports`, with each name capitalized. A u32 is an int32 there.
 A function that returns an errno returns `0` on success and a WASI errno otherwise.
 A function that returns a count returns `-errno` on failure.
 
@@ -25,8 +25,8 @@ It sets the bytes behind `gophper_timed_out` and `gophper_vm_interrupt`.
 If `gophper_hard_timeout` is nonzero, it arms the timer again for that many seconds.
 
 > [!IMPORTANT]
-> A host that runs the guest's machine code without preempting it needs `yield`.
-> Go never preempts wazero's code. Without a call into Go, a loop would hold off Go's stop-the-world GC, and the timer with it.
+> The host needs `yield`, to run other goroutines.
+> Go never preempts the translated code, which is assembly. Without a call into Go, a loop would hold off Go's stop-the-world GC, and the timer with it.
 
 ### Signals
 
@@ -78,20 +78,6 @@ Addresses are text: `1.2.3.4:80`, `[::1]:80`, or a Unix socket path.
 | `opt` | 1 `SO_ERROR`, 2 `SO_TYPE`, 3 `TCP_NODELAY`, 4 `SO_KEEPALIVE`, 5 `SO_REUSEADDR`, 6 `SO_BROADCAST`, 7 `SO_RCVBUF`, 8 `SO_SNDBUF` |
 
 A blocking call returns `EINTR` when an interrupt arrives. It returns `EIO` once the run is over.
-
-### Dynamic linking
-
-The guest side is `compat/gophper_dl.c`, which implements `dlopen(3)` and friends.
-PHP loads extensions through them, for `extension=` and `dl()`.
-
-| Function | Signature | Returns |
-| --- | --- | --- |
-| `dl_open` | `(wasm, len u32)` | A handle, or `0` |
-| `dl_sym` | `(handle i32, name, name_len, value u32)` | `1`, or `0`. Writes a u32 to `value`: a function's table index, or a data symbol's address. |
-| `dl_close` | `(handle i32)` | `1` |
-| `dl_error` | `(buf, cap u32)` | Length of the message for the last failure |
-
-`dl_open` receives the bytes of the file, so the host needs no path mapping.
 
 ### DNS
 
@@ -203,46 +189,18 @@ A value is a tag byte and its data. Numbers are little-endian.
 | `gophper_timed_out` | A pointer to `EG(timed_out)`, one byte |
 | `gophper_hard_timeout` | A pointer to `EG(hard_timeout)`, an i32 |
 
-The host must not run `_start` before it reads these. Instantiate without start functions, then call `_start`.
-
-### Symbols for side modules
-
-The binaries are linked with `--export-all`, `--export-table`, `--growable-table` and `--export=__stack_pointer`.
-All of libc, zlib, OpenSSL and the C++ runtime (libc++, libc++abi and libunwind, with exceptions) are linked in. So every function and data symbol of theirs is exported, as are:
-
-| Export | Kind |
-| --- | --- |
-| `memory` | The linear memory |
-| `__indirect_function_table` | The function table, growable |
-| `__stack_pointer` | A mutable i32 global |
-| `__c_longjmp` | The tag `setjmp`/`longjmp` throw |
-| `__cpp_exception` | The tag C++ exceptions throw |
-
-A side module calls `read`, `poll` and the rest through their `__wrap_` exports, so that socket fds work.
-A side module may import a function it defines itself, weakly. The host then resolves the import to the module's own export.
-`calloc` gives a side module its memory.
-
-## Extensions
-
-An extension is a side module, built by `scripts/build-ext.sh`.
-It follows the WebAssembly dynamic linking convention (the `dylink.0` section).
-
-| Requirement | Value |
-| --- | --- |
-| Compiled with | `-fPIC -fvisibility=default`, against the configured php-src |
-| Linked with | `-shared -Wl,--experimental-pic -Wl,--unresolved-symbols=import-dynamic` |
-| Imports | `env`, `GOT.mem` and `GOT.func`, resolved by the host against the exports above |
-| Runtime features | Exception handling and extended constant expressions |
+`phpwasm.FlagsOf` returns the three addresses. PHP sets the pointers before it arms the first timer.
 
 ## Environment and files
 
 | What | Meaning |
 | --- | --- |
 | `GOPHPER_CWD` | The working directory to start in. Unset before `main()`. |
+| `GOPHPER_SAPI` | `php-cgi` for the CGI SAPI. Any other value, or none, is the CLI. Unset before PHP starts. |
 | `/.gophper/socket` | An empty file the host mounts. Opening it reserves a socket fd. |
 | `/etc/gophper/php.ini` | The default php.ini (`--with-config-file-path`). |
-| `/usr/local/lib/php/extensions` | The default `extension_dir`. Extensions are `<name>.so` files there. |
 | `/etc/gophper/ssl` | OPENSSLDIR: `openssl.cnf` and the CA bundle `cert.pem`. The host mounts `phpwasm.SSL` there, read-only. |
+| `/etc/gophper/icu` | ICU's data. The host mounts `phpwasm.ICU` there, read-only. |
 
 ## Errno
 

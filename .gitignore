@@ -8,6 +8,6 @@
 /.idea/
 
 # Build outputs. Only release tags carry them: see .github/workflows/build.yml.
-/*.wasm.gz
-/ext/*.gz
+/php/
+/icu/
 /version.go

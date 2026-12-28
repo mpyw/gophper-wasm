@@ -11,18 +11,18 @@ OPENSSL_VERSION="4.0.3"
 SQLITE_VERSION="3530400" # 3.53.4, as sqlite.org numbers its downloads
 SQLITE_YEAR="2026"
 POSTGRES_VERSION="18.6" # only libpq is built
-# Libraries for loadable extensions, built as PIC.
 SODIUM_VERSION="1.0.22"
 LIBZIP_VERSION="1.11.4"
-# The loadable extensions in ext/, built by scripts/build-ext.sh.
-SHARED_EXTENSIONS=(dl_test sodium zip gd intl bz2 gmp redis)
 CURL_VERSION="8.22.0"
 LIBPNG_VERSION="1.6.58"
 LIBJPEG_TURBO_VERSION="3.2.0"
 ICU_VERSION="78.3"
 BZIP2_VERSION="1.0.8"
-GMP_VERSION="6.3.0"
 PHPREDIS_VERSION="6.3.0"
+# Translates the binary to Go, on the Go version it supports. See
+# scripts/translate.sh.
+WASM2GO_VERSION="v0.9.1"
+WASM2GO_TOOLCHAIN="go1.26.8"
 
 # The compat/ sources, and the calls they take over with --wrap.
 COMPAT_SOURCES=(gophper_compat gophper_net gophper_dl gophper_fd gophper_proc gophper_sys gophper_dns gophper_signal)
@@ -65,9 +65,9 @@ export CXX="$WASI_SDK/bin/clang++ --target=wasm32-wasip1 --sysroot=$SYSROOT"
 export AR="$WASI_SDK/bin/llvm-ar" RANLIB="$WASI_SDK/bin/llvm-ranlib" NM="$WASI_SDK/bin/llvm-nm"
 
 WASI_EMU="-D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_GETPID"
-# setjmp/longjmp through the standard (exnref) exception handling proposal.
-# wazero accepts only this encoding, not the legacy one.
-SJLJ="-mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false"
+# setjmp/longjmp through exception handling, in the legacy encoding: wasm2go
+# reads only that one.
+SJLJ="-mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=true"
 # Source paths in the binaries (__FILE__, debug info) start at the repository,
 # so they do not depend on where it is checked out.
 PREFIX_MAP="-ffile-prefix-map=$ROOT=."

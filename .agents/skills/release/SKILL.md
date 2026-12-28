@@ -1,11 +1,11 @@
 ---
 name: release
-description: Release a new gophper-wasm version, then move gophper to it. Use when asked to release, tag, or publish the binaries, or when gophper needs binaries built from newer sources.
+description: Release a new gophper-wasm version, then move gophper to it. Use when asked to release, tag, or publish it, or when gophper needs a PHP built from newer sources.
 ---
 
 # Release
 
-Only the `build` workflow releases. It builds and tests from scratch, makes an **orphan commit** of the sources and the binaries, and pushes only its tag. Branches never hold binaries.
+Only the `build` workflow releases. It builds and tests from scratch, makes an **orphan commit** of the sources and the generated code, and pushes only its tag. Branches never hold that code.
 
 ## Steps
 
@@ -35,9 +35,9 @@ Only the `build` workflow releases. It builds and tests from scratch, makes an *
 
 | Idea | Why not |
 | --- | --- |
-| Binaries built on a developer's Mac and committed by hand | Nothing proved they came from the committed sources. CI builds them instead. |
-| Checking that CI rebuilds the committed binaries byte for byte | bison, re2c and the host OS shape the output, and OpenSSL embeds the compiler path. CI being the only builder needs no such check. |
-| Committing the binaries to main on every push | Each source change added about 20 MB, and the repository reached 231 MB in 28 commits. A release tag carries them instead, on an orphan commit. |
-| Release tags on commits that main contains | A clone would still fetch every release's binaries through main's history. Orphan commits keep them out of branches. |
+| Code generated on a developer's Mac and committed by hand | Nothing proved they came from the committed sources. CI builds them instead. |
+| Checking that CI rebuilds the committed code byte for byte | bison, re2c and the host OS shape the output, and OpenSSL embeds the compiler path. CI being the only builder needs no such check. |
+| Committing the generated code to main on every push | Each source change would add about 75 MB. With binaries of 20 MB, the repository reached 231 MB in 28 commits. A release tag carries them instead, on an orphan commit. |
+| Release tags on commits that main contains | A clone would still fetch every release's code through main's history. Orphan commits keep them out of branches. |
 | Keeping main one commit, with `git commit --amend` and `git push --force` | Each release links the main commit it was built from, in the tag's message and the release notes. A force-push drops that commit from main, and GitHub may delete it later, so the link breaks. |
-| Git LFS for the wasm binaries | `go get` and the module proxy fetch only the LFS pointer files, so `go:embed` would embed text. |
+| Git LFS for the generated code | `go get` and the module proxy fetch only the LFS pointer files. |

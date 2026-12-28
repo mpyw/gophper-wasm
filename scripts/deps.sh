@@ -20,7 +20,7 @@ fetch() { # url dir
   local url="$1" dir="$2"
   rm -rf "${SRC:?}/$dir"
   echo "fetching $url"
-  curl -fsSL "$url" | tar xz -C "$SRC" 2>/dev/null || curl -fsSL "$url" | tar xJ -C "$SRC"
+  curl -fsSL --retry 5 --retry-all-errors "$url" | tar xz -C "$SRC" 2>/dev/null || curl -fsSL --retry 5 --retry-all-errors "$url" | tar xJ -C "$SRC"
   cd "$SRC/$dir"
 }
 
@@ -127,27 +127,22 @@ build_libpq() {
   mark_done libpq "$POSTGRES_VERSION"
 }
 
-# Libraries for loadable extensions (scripts/build-ext.sh) are linked into
-# a side module, so they are position-independent.
 build_libsodium() {
   done_stamp libsodium "$SODIUM_VERSION" && return
   fetch "https://download.libsodium.org/libsodium/releases/libsodium-$SODIUM_VERSION.tar.gz" "libsodium-$SODIUM_VERSION"
   # As libsodium's dist-build/wasm32-wasi.sh: no stack protector, no threads.
-  # NDEBUG: php.wasm does not export __assert_fail.
-  CFLAGS="$DEP_CFLAGS -fPIC -DNDEBUG" ./configure --host=wasm32-wasi --build="$BUILD_TRIPLE" --prefix="$DEPS" \
+  CFLAGS="$DEP_CFLAGS -DNDEBUG" ./configure --host=wasm32-wasi --build="$BUILD_TRIPLE" --prefix="$DEPS" \
     --enable-static --disable-shared --disable-ssp --without-pthreads --disable-asm
   make -j"$NPROC"
   make install
   mark_done libsodium "$SODIUM_VERSION"
 }
 
-# zlib and OpenSSL come from php.wasm, which exports them: a side module
-# resolves their symbols there. Only libzip's own code goes into zip.so.
 build_libzip() {
   done_stamp libzip "$LIBZIP_VERSION" && return
   fetch "https://libzip.org/download/libzip-$LIBZIP_VERSION.tar.xz" "libzip-$LIBZIP_VERSION"
   cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$WASI_SDK/share/cmake/wasi-sdk-p1.cmake" -DWASI_SDK_PREFIX="$WASI_SDK" \
-    -DCMAKE_C_FLAGS="$DEP_CFLAGS -fPIC -DNDEBUG" -DCMAKE_INSTALL_PREFIX="$DEPS" -DCMAKE_PREFIX_PATH="$DEPS" \
+    -DCMAKE_C_FLAGS="$DEP_CFLAGS -DNDEBUG" -DCMAKE_INSTALL_PREFIX="$DEPS" -DCMAKE_PREFIX_PATH="$DEPS" \
     -DBUILD_SHARED_LIBS=OFF -DBUILD_TOOLS=OFF -DBUILD_REGRESS=OFF -DBUILD_OSSFUZZ=OFF -DBUILD_EXAMPLES=OFF -DBUILD_DOC=OFF \
     -DENABLE_BZIP2=OFF -DENABLE_LZMA=OFF -DENABLE_ZSTD=OFF -DENABLE_OPENSSL=ON \
     -DENABLE_GNUTLS=OFF -DENABLE_MBEDTLS=OFF -DENABLE_COMMONCRYPTO=OFF -DENABLE_WINDOWS_CRYPTO=OFF >/dev/null
@@ -186,7 +181,7 @@ build_curl() {
     curl_cv_func_getpeername=yes curl_cv_func_getsockname=yes curl_cv_func_freeaddrinfo=yes
   # Without the forced compat header: configure declares each function it
   # checks itself, and the header's declarations would conflict.
-  CFLAGS="$CFLAGS -D_GNU_SOURCE -I$COMPAT/include -fPIC -DNDEBUG" LIBS="$link" CPPFLAGS="-I$DEPS/include" LDFLAGS="$LDFLAGS -L$DEPS/lib" \
+  CFLAGS="$CFLAGS -D_GNU_SOURCE -I$COMPAT/include -DNDEBUG" LIBS="$link" CPPFLAGS="-I$DEPS/include" LDFLAGS="$LDFLAGS -L$DEPS/lib" \
     PKG_CONFIG_LIBDIR="$DEPS/lib/pkgconfig" PKG_CONFIG_PATH="" \
     ./configure --host=wasm32-wasi --build="$BUILD_TRIPLE" --prefix="$DEPS" --enable-static --disable-shared \
     --with-openssl="$DEPS" --with-zlib="$DEPS" --with-ca-bundle=/etc/gophper/ssl/cert.pem \
@@ -197,18 +192,18 @@ build_curl() {
   # compat/ was in LIBS for configure only, and libtool refuses plain
   # objects in a library. A static library links nothing anyway.
   find . -name Makefile -exec sed -i.bak -e "s|$BUILD/compat-configure/[^ ]*||g" {} +
-  make -C lib -j"$NPROC" CFLAGS="$DEP_CFLAGS -fPIC -DNDEBUG"
+  make -C lib -j"$NPROC" CFLAGS="$DEP_CFLAGS -DNDEBUG"
   make -C lib install
   make -C include install
   make install-pkgconfigDATA
   mark_done curl "$CURL_VERSION"
 }
 
-# For gd. zlib again comes from php.wasm.
+# For gd.
 build_libpng() {
   done_stamp libpng "$LIBPNG_VERSION" && return
   fetch "https://download.sourceforge.net/libpng/libpng-$LIBPNG_VERSION.tar.xz" "libpng-$LIBPNG_VERSION"
-  CFLAGS="$DEP_CFLAGS -fPIC -DNDEBUG" CPPFLAGS="-I$DEPS/include" LDFLAGS="$LDFLAGS -L$DEPS/lib" \
+  CFLAGS="$DEP_CFLAGS -DNDEBUG" CPPFLAGS="-I$DEPS/include" LDFLAGS="$LDFLAGS -L$DEPS/lib" \
     ./configure --host=wasm32-wasi --build="$BUILD_TRIPLE" --prefix="$DEPS" --enable-static --disable-shared \
     --disable-tools --disable-tests --disable-hardware-optimizations
   make -j"$NPROC" libpng16.la
@@ -221,7 +216,7 @@ build_libjpeg() {
   done_stamp libjpeg "$LIBJPEG_TURBO_VERSION" && return
   fetch "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/$LIBJPEG_TURBO_VERSION/libjpeg-turbo-$LIBJPEG_TURBO_VERSION.tar.gz" "libjpeg-turbo-$LIBJPEG_TURBO_VERSION"
   cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$WASI_SDK/share/cmake/wasi-sdk-p1.cmake" -DWASI_SDK_PREFIX="$WASI_SDK" \
-    -DCMAKE_C_FLAGS="$DEP_CFLAGS -fPIC -DNDEBUG" -DCMAKE_INSTALL_PREFIX="$DEPS" -DCMAKE_INSTALL_LIBDIR=lib \
+    -DCMAKE_C_FLAGS="$DEP_CFLAGS -DNDEBUG" -DCMAKE_INSTALL_PREFIX="$DEPS" -DCMAKE_INSTALL_LIBDIR=lib \
     -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DWITH_SIMD=OFF -DWITH_TURBOJPEG=OFF -DWITH_TOOLS=OFF -DWITH_TESTS=OFF >/dev/null
   cmake --build build -j"$NPROC"
   cmake --install build
@@ -231,7 +226,7 @@ build_libjpeg() {
 # ICU for intl. Cross-compiling ICU needs a native build of its tools, which
 # also builds the data, from ICU's data sources, filtered by
 # scripts/icu-filter.json: English and Japanese only. The data is an archive
-# file, read at runtime from the extension directory: a static copy would
+# file, read at runtime from /etc/gophper/icu: a static copy would
 # fill every instance's memory with it.
 build_icu() {
   local stamp
@@ -242,8 +237,8 @@ build_icu() {
   rm -rf "$src"
   mkdir -p "$src"
   echo "fetching ICU $ICU_VERSION"
-  curl -fsSL "$url/icu4c-$ICU_VERSION-sources.tgz" | tar xz -C "$src"
-  curl -fsSL -o "$src/data.zip" "$url/icu4c-$ICU_VERSION-data.zip"
+  curl -fsSL --retry 5 --retry-all-errors "$url/icu4c-$ICU_VERSION-sources.tgz" | tar xz -C "$src"
+  curl -fsSL --retry 5 --retry-all-errors -o "$src/data.zip" "$url/icu4c-$ICU_VERSION-data.zip"
   rm -rf "$src/icu/source/data"
   unzip -q "$src/data.zip" -d "$src/icu/source"
   local opts=(--disable-tests --disable-samples --disable-extras --disable-layoutex --disable-shared --enable-static
@@ -256,21 +251,21 @@ build_icu() {
 
   mkdir -p "$src/wasm/lib" "$src/wasm/bin"
   cd "$src/wasm"
-  # The data file is read from the extension directory, with stdio: WASI's
+  # The data file is read with stdio: WASI's
   # emulated mmap has no MAP_SHARED. WASI has no tzname or popen either, and
   # intl's own code reads date.timezone. A header carries the settings, as
   # quotes do not survive configure and make.
   cat > "$src/gophper-icu.h" <<'H'
-#define U_ICU_DATA_DEFAULT_DIR "/usr/local/lib/php/extensions"
+#define U_ICU_DATA_DEFAULT_DIR "/etc/gophper/icu"
 #define U_HAVE_MMAP 0
 #define U_HAVE_POPEN 0
 #define U_HAVE_TZNAME 0
 #define U_HAVE_TIMEZONE 0
 #define U_HAVE_TZSET 0
 H
-  local icu_flags="-fPIC -DNDEBUG -D_GNU_SOURCE -I$COMPAT/include -include $src/gophper-icu.h"
-  CFLAGS="$CFLAGS $icu_flags" CXXFLAGS="$CXXFLAGS -fwasm-exceptions $icu_flags" \
-  LDFLAGS="$LDFLAGS -fwasm-exceptions" icu_cv_host_frag=mh-linux \
+  local icu_flags="-DNDEBUG -D_GNU_SOURCE -I$COMPAT/include -include $src/gophper-icu.h"
+  CFLAGS="$CFLAGS $icu_flags" CXXFLAGS="$CXXFLAGS -fno-exceptions $icu_flags" \
+  LDFLAGS="$LDFLAGS -fno-exceptions" icu_cv_host_frag=mh-linux \
     "$src/icu/source/configure" --host=wasm32-wasi --build="$BUILD_TRIPLE" --with-cross-build="$src/host" \
     "${opts[@]}" --disable-tools --disable-dyload >/dev/null
   for dir in common stubdata i18n; do
@@ -291,7 +286,7 @@ build_bzip2() {
   fetch "https://sourceware.org/pub/bzip2/bzip2-$BZIP2_VERSION.tar.gz" "bzip2-$BZIP2_VERSION"
   local objs=()
   for src in blocksort huffman crctable randtable compress decompress bzlib; do
-    $CC $DEP_CFLAGS -fPIC -DNDEBUG -c "$src.c" -o "$src.o"
+    $CC $DEP_CFLAGS -DNDEBUG -c "$src.c" -o "$src.o"
     objs+=("$src.o")
   done
   rm -f libbz2.a
@@ -301,18 +296,7 @@ build_bzip2() {
   mark_done bzip2 "$BZIP2_VERSION"
 }
 
-# GMP in plain C: no assembly for wasm.
-build_gmp() {
-  done_stamp gmp "$GMP_VERSION" && return
-  fetch "https://ftp.gnu.org/gnu/gmp/gmp-$GMP_VERSION.tar.xz" "gmp-$GMP_VERSION"
-  CFLAGS="$DEP_CFLAGS -fPIC -DNDEBUG" ./configure --host=none-unknown-none --build="$BUILD_TRIPLE" --prefix="$DEPS" \
-    --enable-static --disable-shared --disable-assembly --disable-cxx
-  make -j"$NPROC"
-  make install
-  mark_done gmp "$GMP_VERSION"
-}
-
-# phpredis, from PECL's GitHub. scripts/build-ext.sh builds it from here.
+# phpredis, from PECL's GitHub. scripts/build.sh copies it into php-src.
 # scripts/ext/phpredis-session.patch follows PHP 8.6's session handler API.
 build_phpredis() {
   local patch="$ROOT/scripts/ext/phpredis-session.patch" stamp
@@ -324,7 +308,7 @@ build_phpredis() {
 }
 
 libs=("$@")
-[[ ${#libs[@]} -gt 0 ]] || libs=(zlib libxml2 sqlite openssl libpq libsodium libzip curl libpng libjpeg icu bzip2 gmp phpredis)
+[[ ${#libs[@]} -gt 0 ]] || libs=(zlib libxml2 sqlite openssl libpq libsodium libzip curl libpng libjpeg icu bzip2 phpredis)
 for lib in "${libs[@]}"; do
   ( "build_$lib" )
 done

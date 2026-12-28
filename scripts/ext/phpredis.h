@@ -1,5 +1,5 @@
 /* GOPHPER: what PHP 8.6 removed and phpredis 6.3 still uses, mapped to
- * what replaced it. Force-included by scripts/build-ext.sh. */
+ * what replaced it. scripts/build.sh includes it in each source. */
 #define XtOffsetOf(type, field) offsetof(type, field)
 #define zval_dtor(zv) zval_ptr_dtor_nogc(zv)
 #define ZEND_WRONG_PARAM_COUNT() { zend_wrong_param_count(); return; }

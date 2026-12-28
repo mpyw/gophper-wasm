@@ -1,6 +1,6 @@
 /* GOPHPER: sockets and DNS for wasm32-wasip1, backed by the Go host.
  *
- * wasip1 cannot open sockets, and wazero's poll_oneoff cannot wait on files
+ * wasip1 cannot open sockets, and the host's poll_oneoff cannot wait on files
  * the host provides. So sockets live entirely in the host (gophper's internal/hostnet), and
  * this file routes the POSIX calls there:
  *

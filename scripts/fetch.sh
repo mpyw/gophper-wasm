@@ -14,7 +14,7 @@ if [[ ! -x "$WASI_SDK/bin/clang" ]]; then
   major="${WASI_SDK_VERSION%%.*}"
   url="https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-$major/$(basename "$WASI_SDK").tar.gz"
   echo "downloading $url"
-  curl -fsSL "$url" | tar xz -C "$ROOT/.tools"
+  curl -fsSL --retry 5 --retry-all-errors "$url" | tar xz -C "$ROOT/.tools"
   [[ "$(uname -s)" == Darwin ]] && xattr -dr com.apple.quarantine "$WASI_SDK" 2>/dev/null || true
 fi
 
@@ -26,7 +26,7 @@ if [[ ! -x "$BINARYEN/bin/wasm-opt" ]]; then
   esac
   url="https://github.com/WebAssembly/binaryen/releases/download/version_$BINARYEN_VERSION/binaryen-version_$BINARYEN_VERSION-$platform.tar.gz"
   echo "downloading $url"
-  curl -fsSL "$url" | tar xz -C "$ROOT/.tools"
+  curl -fsSL --retry 5 --retry-all-errors "$url" | tar xz -C "$ROOT/.tools"
   [[ "$(uname -s)" == Darwin ]] && xattr -dr com.apple.quarantine "$BINARYEN" 2>/dev/null || true
 fi
 

@@ -13,7 +13,7 @@ copy() { # name file
   cp "$2" "$OUT/$1.txt"
 }
 fetch() { # name url
-  curl -fsSL -o "$OUT/$1.txt" "$2"
+  curl -fsSL --retry 5 --retry-all-errors -o "$OUT/$1.txt" "$2"
 }
 
 copy php "$PHP_SRC/LICENSE"
@@ -28,8 +28,6 @@ copy libpng "$SRC/libpng-$LIBPNG_VERSION/LICENSE"
 copy libjpeg-turbo "$SRC/libjpeg-turbo-$LIBJPEG_TURBO_VERSION/LICENSE.md"
 copy icu "$SRC/icu-$ICU_VERSION/icu/LICENSE"
 copy bzip2 "$SRC/bzip2-$BZIP2_VERSION/LICENSE"
-copy gmp-lgpl-3.0 "$SRC/gmp-$GMP_VERSION/COPYING.LESSERv3"
-copy gmp-gpl-3.0 "$SRC/gmp-$GMP_VERSION/COPYINGv3"
 copy phpredis "$SRC/phpredis-$PHPREDIS_VERSION/LICENSE"
 # SQLite is in the public domain, and says so in each source file.
 printf '%s\n' "SQLite is in the public domain. See https://sqlite.org/copyright.html" > "$OUT/sqlite.txt"
@@ -39,6 +37,8 @@ fetch libgd "https://raw.githubusercontent.com/libgd/libgd/master/COPYING"
 fetch wasi-libc "https://raw.githubusercontent.com/WebAssembly/wasi-libc/main/LICENSE"
 fetch wasi-libc-mit "https://raw.githubusercontent.com/WebAssembly/wasi-libc/main/LICENSE-MIT"
 fetch llvm "https://raw.githubusercontent.com/llvm/llvm-project/main/libcxx/LICENSE.TXT"
+# Its runtime is in php/base.
+fetch wasm2go "https://raw.githubusercontent.com/goccy/wasm2go/$WASM2GO_VERSION/LICENSE"
 fetch mpl-2.0 "https://www.mozilla.org/media/MPL/2.0/index.txt"
 
 ls "$OUT"

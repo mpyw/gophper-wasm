@@ -7,7 +7,7 @@ index a5f9d1e8..7460d4d0 100644
  }
  
 +#ifdef __wasi__
-+/* GOPHPER: the Go runtime never preempts wazero's machine code. A loop that
++/* GOPHPER: the Go runtime never preempts the translated code. A loop that
 + * calls nothing else held off Go's stop-the-world GC, and with it the timer
 + * whose interrupt would end the loop, so the whole process hung. Calling
 + * the host every so often lets Go preempt the instance's goroutine. */

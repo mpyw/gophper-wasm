@@ -18,7 +18,7 @@ description: Move gophper-wasm to a new php-src release, such as 8.6.0RC3 to 8.6
 3. Build from scratch. A new tag changes configure, so reconfigure:
 
    ```sh
-   scripts/build.sh --reconfigure && scripts/build-ext.sh
+   scripts/build.sh --reconfigure && scripts/translate.sh
    ```
 
 4. Check what PHP's own changes may break:

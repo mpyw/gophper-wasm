@@ -1,11 +1,11 @@
 ---
 name: abi-change
-description: Change the contract between gophper-wasm's binaries and the gophper host - add, remove or change a "gophper" host function, an exported global, or a shared constant. Use before editing ABI.md or a GOPHPER_IMPORT in compat/.
+description: Change the contract between gophper-wasm's PHP and the gophper host - add, remove or change a "gophper" host function, an exported global, or a shared constant. Use before editing ABI.md or a GOPHPER_IMPORT in compat/.
 ---
 
 # Change the ABI
 
-ABI.md is the whole contract. `phpwasm.ABIVersion` numbers it, and gophper refuses binaries with another one.
+ABI.md is the whole contract. `phpwasm.ABIVersion` numbers it, and gophper refuses a PHP with another one.
 
 ## Steps
 

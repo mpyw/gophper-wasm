@@ -1,9 +1,9 @@
-# CI: every push and pull request builds the binaries from scratch and
-# tests them.
+# CI: every push and pull request builds PHP from scratch, translates it to Go
+# and tests it.
 #
 # CD: run it by hand on main with a version, and it releases that build. The
-# release is an orphan commit of the sources and the binaries, and only its
-# tag is pushed. Branches never hold the binaries, so the repository grows
+# release is an orphan commit of the sources and the generated code, and only its
+# tag is pushed. Branches never hold the generated code, so the repository grows
 # with releases only, and a clone of main stays small.
 name: build
 
@@ -29,7 +29,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 180
     env:
       VERSION: ${{ inputs.version }}
     steps:
@@ -83,25 +83,53 @@ jobs:
       - name: Build PHP
         run: scripts/build.sh
 
-      - name: Build extensions
-        run: scripts/build-ext.sh
+      - name: Translate to Go
+        run: scripts/translate.sh
 
       - name: Test
-        run: go vet ./... && go test ./...
+        run: go vet . ./scripts/... && go test ./...
 
-      - name: Upload binaries
+      # One archive: the upload takes minutes for thousands of files.
+      - name: Pack
+        run: tar -czf generated.tar.gz php icu version.go
+
+      - name: Upload the generated code
         uses: actions/upload-artifact@v7
         with:
-          name: binaries
+          name: generated
           if-no-files-found: error
-          path: |
-            *.wasm.gz
-            ext/*.gz
-            version.go
+          compression-level: 0
+          path: generated.tar.gz
+
+  # The code has assembly for each CPU, and memory protection for each OS.
+  test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: generated
+
+      - name: Test
+        run: tar -xzf generated.tar.gz && go vet ./php/base && go test -v .
 
   # Only this job may write, and only when run by hand.
   release:
-    needs: build
+    needs: [build, test]
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     permissions:
@@ -113,16 +141,17 @@ jobs:
 
       - uses: actions/download-artifact@v7
         with:
-          name: binaries
+          name: generated
 
-      - name: Tag an orphan commit of the sources and the binaries
+      - name: Tag an orphan commit of the sources and the generated code
         run: |
+          tar -xzf generated.tar.gz && rm generated.tar.gz
           source="$(git rev-parse HEAD)"
           git config user.name "github-actions[bot]"
           git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
-          # The index keeps the sources. The binaries are ignored on branches.
+          # The index keeps the sources. The generated code is ignored on branches.
           git checkout -q --orphan release
-          git add -f -- '*.wasm.gz' 'ext/*.gz' version.go
+          git add -f -- php icu version.go
           git commit -q -m "gophper-wasm $VERSION" \
             -m "Built from $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$source"
           git tag "$VERSION"
@@ -142,7 +171,7 @@ jobs:
             prerelease=(--prerelease)
           fi
           {
-            echo "PHP $php, compiled to wasm32-wasip1, for [gophper](https://github.com/mpyw/gophper)."
+            echo "PHP $php, as Go code, for [gophper](https://github.com/mpyw/gophper)."
             echo
             echo '```sh'
             echo "go get github.com/mpyw/gophper-wasm@$VERSION"

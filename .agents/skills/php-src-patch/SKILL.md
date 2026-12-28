@@ -23,9 +23,9 @@ description: Change php-src for gophper-wasm, through patches/. Use before editi
 
 | Idea | Why not |
 | --- | --- |
-| No call out of a loop that calls nothing | Go never preempts wazero's machine code, so `for (;;) {}` kept the goroutine's P forever. The timer of max_execution_time sat on that P and never fired. `patches/0014` calls the host's `yield` every 65536 interrupt checks. It must be in `ZEND_VM_INTERRUPT_CHECK` too: a jump goes through `ZEND_VM_SET_OPCODE`, not the loop check. The cost was 2% on bench.php. |
-| Legacy wasm EH encoding (wasi-sdk default) | wazero rejects it. Keep `-mllvm -wasm-use-legacy-eh=false`. |
-| Asyncify or snapshot/restore for setjmp | Not needed since wazero v1.12.0 has exception handling. |
+| No call out of a loop that calls nothing | Go never preempts the translated code, so `for (;;) {}` kept the goroutine's P forever. The timer of max_execution_time sat on that P and never fired. `patches/0014` calls the host's `yield` every 65536 interrupt checks. It must be in `ZEND_VM_INTERRUPT_CHECK` too: a jump goes through `ZEND_VM_SET_OPCODE`, not the loop check. The cost was 2% on bench.php. |
+| The standard (exnref) EH encoding | wasm2go reads only the legacy one. Keep `-mllvm -wasm-use-legacy-eh=true`. |
+| Asyncify or snapshot/restore for setjmp | Not needed: wasm2go translates exception handling. |
 | `USE_ZEND_ALLOC=0` to silence `munmap() failed` | Loses `memory_limit`. wasi-emulated-mman cannot align or partially unmap. `patches/0003` uses `aligned_alloc()` instead. |
 | Fibers via ucontext / boost asm | WASI has neither. `patches/0002` makes `Fiber::start()` throw. |
 | Registering Go functions from an extension's MINIT | Not every binary would load such an extension. `patches/0010` calls `gophper_fn_register()` from `php_module_startup()`, after the extensions, in both SAPIs. |
