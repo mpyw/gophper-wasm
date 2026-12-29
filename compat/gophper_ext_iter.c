@@ -8,7 +8,7 @@
 
 typedef struct {
 	uint64_t handle; /* 0 once it is over */
-	bool started, moved;
+	bool started, moved, running;
 	zval pair[2]; /* key and value */
 	zend_object std;
 } go_iter;
@@ -31,9 +31,14 @@ static zend_object *iter_new(zend_class_entry *ce)
 
 static void iter_clear(go_iter *it)
 {
+	/* A destructor may look at the iterator again. */
+	zval old[2];
 	for (int i = 0; i < 2; i++) {
-		zval_ptr_dtor(&it->pair[i]);
+		ZVAL_COPY_VALUE(&old[i], &it->pair[i]);
 		ZVAL_UNDEF(&it->pair[i]);
+	}
+	for (int i = 0; i < 2; i++) {
+		zval_ptr_dtor(&old[i]);
 	}
 }
 
@@ -62,15 +67,23 @@ static HashTable *iter_gc(zend_object *obj, zval **t, int *n)
 
 static void iter_fetch(go_iter *it)
 {
+	if (it->running) {
+		/* Its own Go function asked, through PHP. It goes on. */
+		zend_throw_error(NULL, "Cannot resume an already running iterator");
+		return;
+	}
 	it->started = true;
+	it->running = true;
 	iter_clear(it);
-	if (!it->handle) {
+	if (!it->handle || EG(exception)) {
+		it->running = false;
 		return;
 	}
 	smart_str s = {0};
 	zval next;
 	gophper_put_u64(&s, it->handle);
 	bool ok = gophper_host_call(GOPHPER_CALL_NEXT, &s, &next);
+	it->running = false;
 	if (ok && Z_TYPE(next) == IS_ARRAY) {
 		for (int i = 0; i < 2; i++) {
 			ZVAL_COPY(&it->pair[i], zend_hash_index_find(Z_ARRVAL(next), i));
@@ -178,16 +191,55 @@ void gophper_iterator(zval *out, uint64_t handle)
 
 /* ---- Streams ---- */
 
-typedef struct {
+typedef struct go_stream {
 	uint64_t handle;
 	uint32_t flags; /* 1 readable, 2 writable, 4 seekable */
+	bool busy; /* PHP's buffer waits for a read or a seek */
+	php_stream *stream;
+	struct go_stream *prev, *next;
 } go_stream;
 
+/* The open ones, the newest first. */
+static go_stream *streams;
+
+static void stream_unlink(go_stream *g)
+{
+	if (g->prev) {
+		g->prev->next = g->next;
+	} else if (streams == g) {
+		streams = g->next;
+	}
+	if (g->next) {
+		g->next->prev = g->prev;
+	}
+	g->prev = g->next = NULL;
+}
+
+/* stream_call keeps the stream open for as long as Go uses it: the Go code
+ * may call PHP, which may call fclose(). */
 static bool stream_call(php_stream *stream, int32_t id, smart_str *s, zval *out)
 {
-	/* PHP closes streams at the end of a request too, when an exception
-	 * has nowhere to go. */
-	return gophper_host_call(id, s, out);
+	go_stream *g = stream->abstract;
+	bool moves = id != GOPHPER_CALL_WRITE;
+	ZVAL_NULL(out);
+	if (EG(flags) & EG_FLAGS_IN_RESOURCE_SHUTDOWN) {
+		/* An exception would have nowhere to go. */
+		smart_str_free(s);
+		return false;
+	}
+	if (g->busy && (moves || (g->flags & 4))) {
+		smart_str_free(s);
+		zend_throw_error(NULL, "Cannot use a stream while its Go code runs");
+		return false;
+	}
+	uint32_t no_fclose = stream->flags & PHP_STREAM_FLAG_NO_FCLOSE;
+	bool busy = g->busy;
+	stream->flags |= PHP_STREAM_FLAG_NO_FCLOSE;
+	g->busy = busy || moves;
+	bool ok = gophper_host_call(id, s, out);
+	g->busy = busy;
+	stream->flags = (stream->flags & ~PHP_STREAM_FLAG_NO_FCLOSE) | no_fclose;
+	return ok;
 }
 
 static void stream_start(php_stream *stream, smart_str *s)
@@ -257,8 +309,10 @@ static int stream_close(php_stream *stream, int close_handle)
 	smart_str s = {0};
 	zval out;
 	stream_start(stream, &s);
-	bool ok = EG(exception) || stream_call(stream, GOPHPER_CALL_CLOSE, &s, &out);
-	smart_str_free(&s);
+	stream_unlink(g);
+	/* Go closes it on release, if this does not. */
+	bool ok = stream_call(stream, GOPHPER_CALL_CLOSE, &s, &out);
+	zval_ptr_dtor(&out);
 	host_obj_release((int64_t) g->handle);
 	efree(g);
 	return ok ? 0 : -1;
@@ -275,7 +329,7 @@ static const php_stream_ops stream_ops = {
 
 void gophper_stream(zval *out, uint64_t handle, uint32_t flags)
 {
-	go_stream *g = emalloc(sizeof *g);
+	go_stream *g = ecalloc(1, sizeof *g);
 	g->handle = handle;
 	g->flags = flags;
 	const char *mode = (flags & 3) == 3 ? "r+b" : (flags & 2) ? "wb" : "rb";
@@ -283,5 +337,28 @@ void gophper_stream(zval *out, uint64_t handle, uint32_t flags)
 	if (!(flags & 4)) {
 		stream->flags |= PHP_STREAM_FLAG_NO_SEEK;
 	}
+	g->stream = stream;
+	g->next = streams;
+	if (streams) {
+		streams->prev = g;
+	}
+	streams = g;
 	php_stream_to_zval(stream, out);
+}
+
+void gophper_stream_rshutdown(void)
+{
+	while (streams) {
+		go_stream *g = streams;
+		stream_unlink(g);
+		g->busy = false; /* a fatal error may have left it so */
+		zend_try {
+			zend_list_close(g->stream->res);
+		} zend_end_try();
+	}
+}
+
+void gophper_stream_deactivate(void)
+{
+	streams = NULL;
 }

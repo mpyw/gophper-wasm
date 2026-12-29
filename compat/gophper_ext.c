@@ -16,6 +16,7 @@
 #include "zend_modules.h"
 #include "zend_property_hooks.h"
 #include "zend_system_id.h"
+#include "ext/session/php_session.h"
 
 typedef struct {
 	const char *where, *name, *version;
@@ -455,18 +456,42 @@ static PHP_RINIT_FUNCTION(gophper_ext)
 	return SUCCESS;
 }
 
+/* PHP code can run for the last time here. After this, PHP calls nothing
+ * written in PHP, and an exception ends the process.
+ *
+ * The session is saved first, because its own shutdown comes after this one
+ * and its handler may be PHP code that calls Go. */
 static PHP_RSHUTDOWN_FUNCTION(gophper_ext)
 {
 	gophper_call_rshutdown();
+	if (PS(session_status) == php_session_active) {
+		zend_try {
+			php_session_flush(true);
+		} zend_catch {
+			PS(session_status) = php_session_none;
+		} zend_end_try();
+	}
+	/* A destructor may open a stream, and closing one may make objects. */
+	for (int i = 0; i < 2; i++) {
+		gophper_stream_rshutdown();
+		zend_try {
+			zend_objects_store_call_destructors(&EG(objects_store));
+		} zend_catch {
+			zend_objects_store_mark_destructed(&EG(objects_store));
+		} zend_end_try();
+	}
 	gophper_serve_rshutdown();
-	gophper_object_rshutdown();
+	gophper_call_rshutdown();
 	return SUCCESS;
 }
 
+/* The objects are gone, and the memory manager frees the rest at once. So
+ * this only forgets: a zval in these tables may point at a freed object. */
 static zend_result gophper_ext_post_deactivate(void)
 {
-	gophper_call_rshutdown();
-	gophper_serve_rshutdown();
+	gophper_call_deactivate();
+	gophper_serve_deactivate();
+	gophper_stream_deactivate();
 	gophper_object_deactivate();
 	host_fn_request(0);
 	return SUCCESS;

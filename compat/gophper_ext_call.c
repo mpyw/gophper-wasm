@@ -24,15 +24,21 @@ static HashTable *default_cache;
  * whatever it returns. */
 static bool exit_pending;
 
+/* How much memory PHP uses when Go next looks for values it can give back. */
+static size_t collect_at;
+
 void gophper_call_rshutdown(void)
 {
+	/* A fatal error may have left them so. */
 	exit_pending = false;
 	call_depth = 0;
-	if (default_cache) {
-		zend_hash_destroy(default_cache);
-		FREE_HASHTABLE(default_cache);
-		default_cache = NULL;
-	}
+}
+
+void gophper_call_deactivate(void)
+{
+	gophper_call_rshutdown();
+	default_cache = NULL;
+	collect_at = 0;
 }
 
 /* gophper_default evaluates the default of parameter i. */
@@ -226,6 +232,32 @@ static void throw_message(uint8_t kind, gophper_reader *r)
 	zend_throw_exception_object(&ex);
 }
 
+static void throw_ready(zend_execute_data *execute_data)
+{
+	zend_throw_error(NULL, "%s::%s() was called on an object that is ready already",
+		ZSTR_VAL(EX(func)->common.scope->name), ZSTR_VAL(EX(func)->common.function_name));
+}
+
+/* can_bind reports whether a constructor makes the Go value that $this
+ * needs. PHP code can call the one of a grandparent, which makes another. */
+static bool can_bind(zend_execute_data *execute_data)
+{
+	zend_class_entry *scope = EX(func)->common.scope, *ce = Z_OBJCE_P(ZEND_THIS);
+	if (gophper_go_handle(Z_OBJ_P(ZEND_THIS), NULL)) {
+		throw_ready(execute_data);
+		return false;
+	}
+	while (ce && !gophper_class_of(ce)) {
+		ce = ce->parent;
+	}
+	if (ce && ce != scope) {
+		zend_throw_error(NULL, "%s::%s() cannot make an object of class %s, because it is a %s in Go",
+			ZSTR_VAL(scope->name), ZSTR_VAL(EX(func)->common.function_name), ZSTR_VAL(Z_OBJCE_P(ZEND_THIS)->name), ZSTR_VAL(ce->name));
+		return false;
+	}
+	return true;
+}
+
 /* bind_result makes $this stand for the Go value that a constructor
  * returned. An exception also gets its message. */
 static void bind_result(zend_execute_data *execute_data, gophper_reader *r)
@@ -234,14 +266,19 @@ static void bind_result(zend_execute_data *execute_data, gophper_reader *r)
 	if (!gophper_decode(r, &val)) {
 		return;
 	}
-	zval *handle = &val;
+	zval *handle = &val, *msg = NULL;
 	if (Z_TYPE(val) == IS_ARRAY) {
-		zval *msg = zend_hash_index_find(Z_ARRVAL(val), 1);
+		msg = zend_hash_index_find(Z_ARRVAL(val), 1);
 		handle = zend_hash_index_find(Z_ARRVAL(val), 0);
+	}
+	bool bound = gophper_bind(Z_OBJ_P(ZEND_THIS), (uint64_t) Z_LVAL_P(handle));
+	if (!bound) {
+		/* The Go function called PHP, which called the constructor. */
+		throw_ready(execute_data);
+	} else if (msg) {
 		zend_class_entry *base = instanceof_function(Z_OBJCE_P(ZEND_THIS), zend_ce_exception) ? zend_ce_exception : zend_ce_error;
 		zend_update_property_ex(base, Z_OBJ_P(ZEND_THIS), ZSTR_KNOWN(ZEND_STR_MESSAGE), msg);
 	}
-	gophper_bind(Z_OBJ_P(ZEND_THIS), (uint64_t) Z_LVAL_P(handle));
 	zval_ptr_dtor(&val);
 }
 
@@ -291,17 +328,48 @@ static void finish(zend_execute_data *execute_data, const gophper_func *def, zva
 	}
 }
 
-/* give_back lets go of the values that a message says Go is done with. It
- * runs after the rest of the message, which may name them. */
-static void give_back(const char *message)
+/* give_back lets go of the values in a list: those that Go is done with. For
+ * a message, it runs after the rest, which may name them. */
+static void give_back(const char *list)
 {
-	gophper_reader r = {message + 1, message + 1 + sizeof(uint32_t), false};
+	gophper_reader r = {list, list + sizeof(uint32_t), false};
 	uint32_t n = gophper_read_u32(&r);
 	r.end += (size_t) n * (sizeof(uint64_t) + sizeof(uint32_t));
 	while (n-- > 0) {
 		uint64_t handle = gophper_read_u64(&r);
 		gophper_release(handle, gophper_read_u32(&r));
 	}
+}
+
+#define COLLECT_FIRST (8 << 20)
+#define COLLECT_STEP (1 << 20)
+
+/* collect asks Go for the values that it is done with. Only Go's garbage
+ * collector knows, and it does not see how much memory they take here. So
+ * PHP asks when it has grown to twice the size, or halfway to its limit. */
+static void collect(void)
+{
+	size_t used = zend_memory_usage(false), limit = PG(memory_limit) > 0 ? (size_t) PG(memory_limit) : SIZE_MAX;
+	if (!collect_at) {
+		collect_at = MIN(COLLECT_FIRST, limit / 2);
+	}
+	if (used < collect_at || !gophper_holding()) {
+		return;
+	}
+	int32_t len = host_fn_collect();
+	char *list = femalloc((size_t) len, true);
+	if (!list) {
+		char none;
+		host_fn_take(&none, 0);
+		gophper_oom();
+		return;
+	}
+	host_fn_take(list, len);
+	give_back(list);
+	efree(list);
+	used = zend_memory_usage(false);
+	size_t room = limit > used ? (limit - used) / 2 : 0;
+	collect_at = used + MAX(COLLECT_STEP, MIN(MAX(used, COLLECT_FIRST), room));
 }
 
 /* converse runs a call to its end, serving what the Go function asks. n is
@@ -354,8 +422,9 @@ static char *converse(int32_t first, int32_t depth, gophper_reader *out, uint8_t
 			smart_str reply = {0};
 			call_depth = depth + 1;
 			gophper_serve(&r, &reply);
-			give_back(buf);
+			give_back(buf + 1);
 			efree(buf);
+			collect();
 			n = host_fn_resume(depth + 1, ZSTR_VAL(reply.s), (int32_t) ZSTR_LEN(reply.s));
 			call_depth = depth;
 			smart_str_free(&reply);
@@ -391,8 +460,47 @@ static void leave(void)
 	}
 }
 
+/* PHP frees a stream or an iterator while an exception unwinds the stack. The
+ * exception waits meanwhile, as it does for a destructor. */
+static zend_object *suspend_exception(const zend_op **opline)
+{
+	zend_object *ex = EG(exception);
+	zend_execute_data *ed = EG(current_execute_data);
+	*opline = NULL;
+	if (!ex) {
+		return NULL;
+	}
+	if (ed) {
+		if (ed->func && ZEND_USER_CODE(ed->func->common.type)) {
+			zend_rethrow_exception(ed);
+		}
+		ed->opline = EG(opline_before_exception);
+		*opline = EG(opline_before_exception);
+	}
+	EG(exception) = NULL;
+	return ex;
+}
+
+static void resume_exception(zend_object *ex, const zend_op *opline)
+{
+	if (!ex) {
+		return;
+	}
+	if (EG(current_execute_data)) {
+		EG(current_execute_data)->opline = EG(exception_op);
+		EG(opline_before_exception) = opline;
+	}
+	if (EG(exception)) {
+		zend_exception_set_previous(EG(exception), ex);
+	} else {
+		EG(exception) = ex;
+	}
+}
+
 bool gophper_host_call(int32_t id, smart_str *s, zval *out)
 {
+	const zend_op *opline;
+	zend_object *waiting = suspend_exception(&opline);
 	int32_t depth = call_depth;
 	int32_t n = host_fn_call(id, depth, s->s ? ZSTR_VAL(s->s) : "", s->s ? (int32_t) ZSTR_LEN(s->s) : 0);
 	smart_str_free(s);
@@ -406,28 +514,32 @@ bool gophper_host_call(int32_t id, smart_str *s, zval *out)
 	} else {
 		throw_message(kind, &r);
 	}
-	give_back(buf);
+	give_back(buf + 1);
 	efree(buf);
 	leave();
-	return !EG(exception);
+	bool ok = !EG(exception);
+	resume_exception(waiting, opline);
+	return ok;
 }
 
 ZEND_FUNCTION(gophper_call)
 {
 	const gophper_func *def = EX(func)->internal_function.reserved[gophper_func_slot];
-	if (!check_args(execute_data)) {
+	collect();
+	if (EG(exception) || !check_args(execute_data)) {
 		RETURN_THROWS();
 	}
-	if ((def->flags & GOPHPER_FN_BINDS) && gophper_go_handle(Z_OBJ_P(ZEND_THIS), NULL)) {
-		zend_throw_error(NULL, "%s::%s() was called on an object that is ready already",
-			ZSTR_VAL(EX(func)->common.scope->name), def->name);
+	if ((def->flags & GOPHPER_FN_BINDS) && !can_bind(execute_data)) {
 		RETURN_THROWS();
 	}
 	smart_str s = {0};
+	uint32_t begin = gophper_hold_begin();
 	if (!encode_args(&s, execute_data, def)) {
 		smart_str_free(&s);
+		gophper_hold_undo(begin);
 		RETURN_THROWS();
 	}
+	gophper_hold_commit(begin);
 	int32_t depth = call_depth;
 	int32_t n = host_fn_call((int32_t) def->id, depth, ZSTR_VAL(s.s), (int32_t) ZSTR_LEN(s.s));
 	smart_str_free(&s);
@@ -436,7 +548,7 @@ ZEND_FUNCTION(gophper_call)
 	uint8_t kind;
 	char *buf = converse(n, depth, &r, &kind);
 	finish(execute_data, def, return_value, kind, &r);
-	give_back(buf);
+	give_back(buf + 1);
 	efree(buf);
 	leave();
 	if (EG(exception)) {

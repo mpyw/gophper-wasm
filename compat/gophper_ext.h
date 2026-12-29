@@ -15,6 +15,7 @@ GOPHPER_IMPORT("fn_request") void host_fn_request(int32_t phase);
 GOPHPER_IMPORT("fn_call") int32_t host_fn_call(int32_t id, int32_t depth, const char *args, int32_t len);
 GOPHPER_IMPORT("fn_resume") int32_t host_fn_resume(int32_t depth, const char *reply, int32_t len);
 GOPHPER_IMPORT("fn_take") int32_t host_fn_take(char *out, int32_t cap);
+GOPHPER_IMPORT("fn_collect") int32_t host_fn_collect(void);
 GOPHPER_IMPORT("obj_release") void host_obj_release(int64_t handle);
 
 /* Function flags. */
@@ -126,6 +127,8 @@ gophper_class *gophper_class_of(const zend_class_entry *ce);
  * objects stand for. */
 void gophper_object_init(void);
 void gophper_object_handlers(gophper_class *c, const zend_object_handlers *parent);
+/* gophper_bind returns false, and lets go of the Go value, if the object
+ * stands for one already. */
 bool gophper_bind(zend_object *obj, uint64_t handle);
 bool gophper_go_handle(const zend_object *obj, uint64_t *handle);
 bool gophper_encode_object(smart_str *s, zval *zv);
@@ -135,17 +138,28 @@ void gophper_encode_held(smart_str *s, zval *zv);
 bool gophper_encode_resource(smart_str *s, zval *zv);
 void gophper_decode_special(gophper_reader *r, uint8_t tag, zval *out);
 void gophper_release(uint64_t handle, uint32_t count);
-void gophper_object_rshutdown(void);
+/* gophper_holding reports whether Go holds any value. */
+bool gophper_holding(void);
+/* An encoding that fails halfway must undo what it made Go hold. Encodings
+ * nest, as one may run PHP code. */
+uint32_t gophper_hold_begin(void);
+void gophper_hold_commit(uint32_t begin);
+void gophper_hold_undo(uint32_t begin);
 void gophper_object_deactivate(void);
 
 /* gophper_ext_iter.c: iterators and streams written in Go. */
 void gophper_iter_init(void);
 void gophper_iterator(zval *out, uint64_t handle);
 void gophper_stream(zval *out, uint64_t handle, uint32_t flags);
+/* gophper_stream_rshutdown closes the streams that are still open, while PHP
+ * code can run. */
+void gophper_stream_rshutdown(void);
+void gophper_stream_deactivate(void);
 
 /* gophper_ext_serve.c: what Go asks of PHP. */
 void gophper_serve(gophper_reader *r, smart_str *reply);
 void gophper_serve_rshutdown(void);
+void gophper_serve_deactivate(void);
 
 ZEND_FUNCTION(gophper_call);
 /* gophper_host_call runs one of the functions above on a Go value. It
@@ -155,6 +169,7 @@ extern int gophper_func_slot;
 
 /* Per-request state of gophper_ext_call.c. */
 void gophper_call_rshutdown(void);
+void gophper_call_deactivate(void);
 void gophper_exit_later(void);
 zend_result gophper_default(zval *out, const zend_function *f, uint32_t i);
 

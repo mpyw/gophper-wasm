@@ -170,6 +170,7 @@ The guest side is `compat/gophper_ext*.c`. `patches/0010` registers the extensio
 | `fn_resume` | `(depth i32, reply u32, len i32)` | As `fn_call`. It answers the request. |
 | `fn_take` | `(out u32, cap i32)` | The number of bytes copied. It copies the message, once. |
 | `obj_release` | `(handle i64)` | Nothing. No PHP object stands for this Go value any more. |
+| `fn_collect` | `()` | The length of a list for `fn_take`: the values that Go gives back now. |
 
 The host never calls the guest. A Go function that needs PHP makes `fn_call` return with a request instead.
 The guest serves it and calls `fn_resume`, until a message is not a request.
@@ -206,6 +207,9 @@ A zone is its name. An empty name comes before an i32 offset from UTC in seconds
 
 PHP keeps a value it sent with a number, and counts how often it did.
 Every message to PHP starts with the numbers that Go gives back, each with a count.
+Go learns of them from its garbage collector, which does not see PHP's memory.
+So the guest calls `fn_collect` when PHP's memory has doubled, or is halfway to `memory_limit`.
+The host runs its garbage collector then. The list has a u32 count, then a u64 number and a u32 count for each value.
 
 #### Messages
 

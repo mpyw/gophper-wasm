@@ -41,20 +41,14 @@ static HashTable *table(HashTable **t, dtor_func_t dtor)
 	return *t;
 }
 
-static void drop(HashTable **t)
-{
-	if (*t) {
-		HashTable *old = *t;
-		*t = NULL;
-		zend_hash_destroy(old);
-		FREE_HASHTABLE(old);
-	}
-}
-
 /* ---- Go values ---- */
 
 bool gophper_bind(zend_object *obj, uint64_t handle)
 {
+	if (gophper_go_handle(obj, NULL)) {
+		host_obj_release((int64_t) handle);
+		return false;
+	}
 	zval v;
 	ZVAL_LONG(&v, (zend_long) handle);
 	zend_hash_index_update(table(&go_by_object, NULL), obj->handle, &v);
@@ -109,18 +103,22 @@ static zend_object *go_clone(zend_object *old)
 	return obj;
 }
 
-/* go_properties adds the values behind property hooks, for var_dump() and
- * the like. */
+/* go_properties adds the values of Go properties for var_dump() and casts,
+ * where PHP leaves hooks out. Those of a PHP subclass stay out. */
 static HashTable *go_properties(zend_object *obj, zend_prop_purpose purpose)
 {
+	bool ready = gophper_go_handle(obj, NULL);
+	if (ready && purpose != ZEND_PROP_PURPOSE_DEBUG && purpose != ZEND_PROP_PURPOSE_ARRAY_CAST) {
+		return zend_std_get_properties_for(obj, purpose);
+	}
 	HashTable *props = zend_array_dup(zend_std_get_properties(obj));
-	if (!gophper_go_handle(obj, NULL)) {
+	if (!ready) {
 		return props;
 	}
 	zend_property_info *info;
 	zend_string *name;
 	ZEND_HASH_FOREACH_STR_KEY_PTR(&obj->ce->properties_info, name, info) {
-		if (!info->hooks || !(info->flags & ZEND_ACC_VIRTUAL) || !info->hooks[ZEND_PROPERTY_HOOK_GET]) {
+		if (!info->hooks || !(info->flags & ZEND_ACC_PUBLIC) || !info->hooks[ZEND_PROPERTY_HOOK_GET] || !gophper_class_of(info->ce)) {
 			continue;
 		}
 		zval rv;
@@ -171,6 +169,41 @@ static void held_dtor(zval *zv)
 	efree(h);
 }
 
+/* What unfinished encodings made Go hold, the newest last. */
+static uint32_t *hold_log, hold_log_len, hold_log_cap;
+
+static void log_hold(uint32_t id)
+{
+	if (hold_log_len == hold_log_cap) {
+		hold_log_cap = hold_log_cap ? hold_log_cap * 2 : 16;
+		hold_log = safe_erealloc(hold_log, hold_log_cap, sizeof *hold_log, 0);
+	}
+	hold_log[hold_log_len++] = id;
+}
+
+uint32_t gophper_hold_begin(void)
+{
+	return hold_log_len;
+}
+
+void gophper_hold_commit(uint32_t begin)
+{
+	hold_log_len = begin;
+}
+
+void gophper_hold_undo(uint32_t begin)
+{
+	while (hold_log_len > begin) {
+		/* This may run a destructor, which may encode. */
+		gophper_release(((uint64_t) generation << 32) | hold_log[--hold_log_len], 1);
+	}
+}
+
+bool gophper_holding(void)
+{
+	return held_by_id && zend_hash_num_elements(held_by_id) > 0;
+}
+
 static uint64_t hold(zval *zv)
 {
 	table(&held_by_id, held_dtor);
@@ -178,6 +211,7 @@ static uint64_t hold(zval *zv)
 	held *h = known ? zend_hash_index_find_ptr(held_by_id, Z_LVAL_P(known)) : NULL;
 	if (h) {
 		h->count++;
+		log_hold((uint32_t) Z_LVAL_P(known));
 		return ((uint64_t) generation << 32) | (uint32_t) Z_LVAL_P(known);
 	}
 	h = emalloc(sizeof *h);
@@ -190,6 +224,7 @@ static uint64_t hold(zval *zv)
 		ZVAL_LONG(&v, id);
 		zend_hash_index_update(id_by_object, Z_OBJ_HANDLE_P(zv), &v);
 	}
+	log_hold(id);
 	return ((uint64_t) generation << 32) | id;
 }
 
@@ -204,18 +239,11 @@ void gophper_release(uint64_t handle, uint32_t count)
 	}
 }
 
-void gophper_object_rshutdown(void)
-{
-	drop(&held_by_id);
-	drop(&id_by_object);
-}
-
 void gophper_object_deactivate(void)
 {
-	/* A destructor may have used them once more. */
-	gophper_object_rshutdown();
-	drop(&go_by_object);
-	drop(&object_by_go);
+	held_by_id = id_by_object = go_by_object = object_by_go = NULL;
+	hold_log = NULL;
+	hold_log_len = hold_log_cap = 0;
 	generation++;
 	held_next = 0;
 }

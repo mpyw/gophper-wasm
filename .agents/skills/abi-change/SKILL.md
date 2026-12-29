@@ -21,3 +21,5 @@ ABI.md is the whole contract. `phpwasm.ABIVersion` numbers it, and gophper refus
 | Idea | Why not |
 | --- | --- |
 | Calling a Go function again when its result does not fit | It may have side effects. `fn_call` keeps the result on the host, and `fn_take` copies it into a buffer of the right size. |
+| Freeing what Go holds in `RSHUTDOWN` | The session handler and stream callbacks run PHP code after it, and still use those values. `RSHUTDOWN` runs that code first. |
+| Freeing it in `post_deactivate` | The objects are gone by then. The tables are only forgotten, and the memory manager frees the rest. |

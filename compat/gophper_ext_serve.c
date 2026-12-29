@@ -30,9 +30,16 @@ void gophper_serve_rshutdown(void)
 	if (iterators) {
 		HashTable *old = iterators;
 		iterators = NULL;
-		zend_hash_destroy(old);
-		FREE_HASHTABLE(old);
+		zend_try {
+			zend_hash_destroy(old);
+			FREE_HASHTABLE(old);
+		} zend_end_try();
 	}
+}
+
+void gophper_serve_deactivate(void)
+{
+	iterators = NULL;
 }
 
 /* read_args reads a count and the values. */
@@ -63,13 +70,14 @@ static void free_args(zval *args, uint32_t argc)
 	}
 }
 
-/* call_value calls fn. type is what its result must be, by the rules of a
- * function written in PHP. */
+/* call_value calls fn, from outside any class: the method that called the Go
+ * function does not lend its access. type is what the result must be, by the
+ * rules of a function written in PHP. */
 static void call_value(zval *fn, uint32_t argc, zval *args, const char *type, zval *out)
 {
 	zend_fcall_info_cache fcc;
 	char *error = NULL;
-	if (!zend_is_callable_ex(fn, NULL, 0, NULL, &fcc, &error)) {
+	if (!zend_is_callable_at_frame(fn, NULL, NULL, 0, &fcc, &error)) {
 		if (Z_TYPE_P(fn) == IS_STRING) {
 			zend_throw_error(NULL, "Call to undefined function %s()", Z_STRVAL_P(fn));
 		} else {
@@ -119,18 +127,42 @@ static void call_function(gophper_reader *r, zval *out)
 	zval_ptr_dtor(&fn);
 }
 
+/* call_magic calls __call, if a call from outside the class would. PHP's own
+ * lookup sees a private method when a method of the class called Go. */
+static bool call_magic(zend_object *obj, const char *name, uint32_t len, uint32_t argc, zval *args, zval *out)
+{
+	zend_function *f = zend_hash_str_find_ptr_lc(&obj->ce->function_table, name, len);
+	if (!obj->ce->__call || (f && (f->common.fn_flags & ZEND_ACC_PUBLIC))) {
+		return false;
+	}
+	zval params[2];
+	ZVAL_STRINGL(&params[0], name, len);
+	array_init_size(&params[1], argc);
+	for (uint32_t i = 0; i < argc; i++) {
+		Z_TRY_ADDREF(args[i]);
+		add_next_index_zval(&params[1], &args[i]);
+	}
+	zend_call_known_instance_method(obj->ce->__call, obj, out, 2, params);
+	if (!EG(exception) && Z_ISREF_P(out)) {
+		zend_unwrap_reference(out);
+	}
+	zval_ptr_dtor(&params[0]);
+	zval_ptr_dtor(&params[1]);
+	return true;
+}
+
 static void call_method(gophper_reader *r, zval *obj, zval *out)
 {
 	uint32_t len, argc;
 	const char *name = gophper_read_str(r, &len);
 	zval *args = read_args(r, &argc);
-	if (!EG(exception)) {
+	if (!EG(exception) && !call_magic(Z_OBJ_P(obj), name, len, argc, args, out)) {
 		zval fn;
 		array_init_size(&fn, 2);
 		Z_ADDREF_P(obj);
 		add_next_index_zval(&fn, obj);
 		add_next_index_stringl(&fn, name, len);
-		if (!zend_is_callable(&fn, 0, NULL)) {
+		if (!zend_is_callable_at_frame(&fn, NULL, NULL, 0, NULL, NULL)) {
 			zend_throw_error(NULL, "Call to undefined method %s::%s()", ZSTR_VAL(Z_OBJCE_P(obj)->name), name);
 		} else {
 			call_value(&fn, argc, args, "", out);
@@ -152,7 +184,10 @@ static void make_object(gophper_reader *r, zval *out)
 			zend_throw_error(NULL, "Class \"%s\" not found", class);
 		}
 	} else if (object_init_ex(out, ce) == SUCCESS) {
+		const zend_class_entry *scope = EG(fake_scope);
+		EG(fake_scope) = gophper_closure_ce;
 		zend_function *ctor = Z_OBJ_HT_P(out)->get_constructor(Z_OBJ_P(out));
+		EG(fake_scope) = scope;
 		if (ctor) {
 			zend_call_known_function(ctor, Z_OBJ_P(out), ce, NULL, argc, args, NULL);
 		} else if (argc > 0 && !EG(exception)) {
@@ -171,17 +206,23 @@ static void property(gophper_reader *r, zval *obj, bool set, zval *out)
 	uint32_t len;
 	const char *name = gophper_read_str(r, &len);
 	zend_string *key = zend_string_init(name, len, 0);
-	/* From outside any class, as code in a function would. */
+	/* From outside, as call_value does. This class has no properties and no
+	 * relatives, so it sees what is public. */
+	const zend_class_entry *scope = EG(fake_scope);
 	if (set) {
 		zval val;
 		if (gophper_decode(r, &val)) {
+			EG(fake_scope) = gophper_closure_ce;
 			Z_OBJ_HT_P(obj)->write_property(Z_OBJ_P(obj), key, &val, NULL);
+			EG(fake_scope) = scope;
 			zval_ptr_dtor(&val);
 		}
 	} else {
 		zval rv;
 		ZVAL_UNDEF(&rv);
+		EG(fake_scope) = gophper_closure_ce;
 		zval *val = Z_OBJ_HT_P(obj)->read_property(Z_OBJ_P(obj), key, BP_VAR_R, NULL, &rv);
+		EG(fake_scope) = scope;
 		if (!EG(exception)) {
 			ZVAL_COPY_DEREF(out, val);
 		}
@@ -305,6 +346,10 @@ static void stream_op(gophper_reader *r, uint8_t op, zval *res, zval *out)
 		return;
 	}
 	case 'l':
+		if (stream->flags & PHP_STREAM_FLAG_NO_FCLOSE) {
+			zend_throw_error(NULL, "The stream is in use, and cannot be closed now");
+			return;
+		}
 		php_stream_close(stream);
 	}
 }
@@ -353,12 +398,15 @@ void gophper_serve(gophper_reader *r, smart_str *reply)
 	zval out;
 	ZVAL_NULL(&out);
 	serve(r, gophper_read_u8(r), &out);
+	uint32_t begin = gophper_hold_begin();
 	if (!EG(exception)) {
 		smart_str_appendc(reply, 'R');
 		if (gophper_encode(reply, &out)) {
+			gophper_hold_commit(begin);
 			zval_ptr_dtor(&out);
 			return;
 		}
+		gophper_hold_undo(begin);
 	}
 	zval_ptr_dtor(&out);
 	smart_str_free(reply);
@@ -381,6 +429,7 @@ void gophper_serve(gophper_reader *r, smart_str *reply)
 	gophper_put_str(reply, ZSTR_VAL(msg), ZSTR_LEN(msg));
 	/* The object itself, and the Go value if it stands for one. */
 	gophper_encode_held(reply, &val);
+	gophper_hold_commit(begin);
 	uint64_t handle;
 	if (gophper_go_handle(ex, &handle)) {
 		smart_str_appendc(reply, 'g');
