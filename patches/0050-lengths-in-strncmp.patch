@@ -1,0 +1,22 @@
+diff --git a/Zend/zend_builtin_functions.c b/Zend/zend_builtin_functions.c
+index 2f37007f..d8b25b57 100644
+--- a/Zend/zend_builtin_functions.c
++++ b/Zend/zend_builtin_functions.c
+@@ -416,7 +416,7 @@ ZEND_FUNCTION(strncmp)
+ 		RETURN_THROWS();
+ 	}
+ 
+-	RETURN_LONG(zend_binary_strncmp(ZSTR_VAL(s1), ZSTR_LEN(s1), ZSTR_VAL(s2), ZSTR_LEN(s2), len));
++	RETURN_LONG(zend_binary_strncmp(ZSTR_VAL(s1), ZSTR_LEN(s1), ZSTR_VAL(s2), ZSTR_LEN(s2), zend_long_to_size(len))); /* GOPHPER: it may be above SIZE_MAX */
+ }
+ /* }}} */
+ 
+@@ -451,7 +451,7 @@ ZEND_FUNCTION(strncasecmp)
+ 		RETURN_THROWS();
+ 	}
+ 
+-	RETURN_LONG(zend_binary_strncasecmp(ZSTR_VAL(s1), ZSTR_LEN(s1), ZSTR_VAL(s2), ZSTR_LEN(s2), len));
++	RETURN_LONG(zend_binary_strncasecmp(ZSTR_VAL(s1), ZSTR_LEN(s1), ZSTR_VAL(s2), ZSTR_LEN(s2), zend_long_to_size(len))); /* GOPHPER: it may be above SIZE_MAX */
+ }
+ /* }}} */
+ 

@@ -48,6 +48,8 @@ if [[ ! -f Makefile || "${1:-}" == "--reconfigure" ]]; then
   # libpq links against compat/ (signal masks) too. It is PostgreSQL 18.
   # libcurl, too, needs compat/ for its sockets.
   export ac_cv_lib_curl_curl_easy_perform=yes
+  # libmemcached, as well.
+  export ac_cv_have_memcached_exist=yes ac_cv_have_memcached_set_encoding_key=yes
   # SQLite needs compat/ for its locks.
   export ac_cv_lib_sqlite3_sqlite3_expanded_sql=yes ac_cv_lib_sqlite3_sqlite3_column_table_name=yes
   export ac_cv_lib_pq_PQencryptPasswordConn=yes ac_cv_lib_pq_PQresultMemorySize=yes \
@@ -125,7 +127,7 @@ if [[ ! -f Makefile || "${1:-}" == "--reconfigure" ]]; then
     # MySQL.
     --enable-mysqlnd --with-mysqli --with-pdo-mysql
     # Built by scripts/deps.sh into .build/deps.
-    --with-zlib --with-openssl --with-sqlite3 --with-pdo-sqlite --with-pdo-pgsql --with-pgsql --with-curl
+    --with-zlib --with-openssl --with-sqlite3 --with-pdo-sqlite --with-pdo-pgsql --with-pgsql --with-curl --with-ldap
     --with-libxml --enable-dom --enable-xml --enable-simplexml --enable-xmlreader --enable-xmlwriter
     --with-sodium --with-zip --enable-gd --with-jpeg --with-webp --with-avif --with-freetype
     --enable-intl --with-bz2="$DEPS" --with-xsl --with-tidy="$DEPS" --with-password-argon2
@@ -134,7 +136,9 @@ if [[ ! -f Makefile || "${1:-}" == "--reconfigure" ]]; then
     --enable-redis-zstd --with-libzstd="$DEPS"
     # From PECL. Nothing else runs in the instance, so a spin lock never waits.
     --enable-apcu --enable-apcu-spinlocks --enable-ast --enable-ds --enable-igbinary --with-msgpack
-    --enable-pcov --with-yaml="$DEPS"
+    --enable-pcov --with-yaml="$DEPS" --enable-xdebug
+    --enable-memcached --with-zlib-dir="$DEPS" --disable-memcached-sasl --enable-memcached-json
+    --enable-memcached-igbinary --enable-memcached-msgpack
   )
   # configure finds the libraries through pkg-config, and only ours.
   export PKG_CONFIG_LIBDIR="$DEPS/lib/pkgconfig" PKG_CONFIG_PATH=""

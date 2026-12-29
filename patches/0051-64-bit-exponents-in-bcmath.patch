@@ -1,0 +1,22 @@
+diff --git a/ext/bcmath/bcmath.c b/ext/bcmath/bcmath.c
+index a7f8bc14..9731be5b 100644
+--- a/ext/bcmath/bcmath.c
++++ b/ext/bcmath/bcmath.c
+@@ -637,7 +637,7 @@ PHP_FUNCTION(bcpow)
+ 		zend_argument_value_error(2, "cannot have a fractional part");
+ 		goto cleanup;
+ 	}
+-	long exponent = bc_num2long(bc_exponent);
++	zend_long exponent = bc_num2long(bc_exponent); /* GOPHPER: long has 32 bits. */
+ 	if (exponent == 0 && (bc_exponent->n_len > 1 || bc_exponent->n_value[0] != 0)) {
+ 		zend_argument_value_error(2, "is too large");
+ 		goto cleanup;
+@@ -1150,7 +1150,7 @@ static zend_result bcmath_number_pow_internal(
+ 		}
+ 		return FAILURE;
+ 	}
+-	long exponent = bc_num2long(n2);
++	zend_long exponent = bc_num2long(n2); /* GOPHPER: long has 32 bits. */
+ 
+ 	bool scale_expand = false;
+ 	if (auto_scale) {

@@ -38,6 +38,7 @@
 #include <sys/ioctl.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/uio.h>
 #include <sys/un.h>
 #include <time.h>
@@ -184,8 +185,14 @@ static struct gophper_socket *gophper_socket_add(int fd)
 	return &gophper_sockets[fd];
 }
 
+bool gophper_signal_restarts(void); /* gophper_signal.c */
 static int gophper_fail(int err)
 {
+	if (err == EINTR) {
+		/* A signal's action comes before the call returns. The default one
+		 * may end PHP, which would print a warning about the call first. */
+		(void) gophper_signal_restarts();
+	}
 	errno = err;
 	return -1;
 }
@@ -514,6 +521,8 @@ int listen(int fd, int backlog)
 	return err ? gophper_fail(err) : 0;
 }
 
+static bool gophper_goes_on(int err, int fd, int timeout);
+
 static int gophper_accept(int fd, struct sockaddr *addr, socklen_t *len, int flags)
 {
 	struct gophper_socket *s = gophper_socket_only(fd);
@@ -532,7 +541,10 @@ static int gophper_accept(int fd, struct sockaddr *addr, socklen_t *len, int fla
 	}
 	/* gophper_socket_add may move the table. */
 	s = gophper_socket_get(fd);
-	int err = host_sock_accept(fd, new_fd, s->nonblock);
+	int err;
+	do {
+		err = host_sock_accept(fd, new_fd, s->nonblock);
+	} while (gophper_goes_on(err, fd, SO_RCVTIMEO));
 	if (err != 0) {
 		ns->used = false;
 		__real_close(new_fd);
@@ -748,6 +760,22 @@ static int gophper_msg_flags(const struct gophper_socket *s, int flags)
 	return s->nonblock ? out | MSG_DONTWAIT : out;
 }
 
+/* gophper_goes_on tells whether a blocking call that a signal ended goes on:
+ * after handlers with SA_RESTART, unless the socket has a timeout, which would
+ * start again. See signal(7). */
+static bool gophper_goes_on(int err, int fd, int timeout)
+{
+	if (err != EINTR) {
+		return false;
+	}
+	struct timeval tv = {0};
+	socklen_t len = sizeof(tv);
+	if (getsockopt(fd, SOL_SOCKET, timeout, &tv, &len) != 0 || tv.tv_sec != 0 || tv.tv_usec != 0) {
+		return false;
+	}
+	return gophper_signal_restarts();
+}
+
 static ssize_t gophper_result(int32_t n)
 {
 	return n < 0 ? gophper_fail(-n) : n;
@@ -757,7 +785,10 @@ static ssize_t gophper_recv(struct gophper_socket *s, int fd, void *buf, size_t 
 {
 	char text[GOPHPER_ADDR_MAX];
 	int32_t text_len = 0;
-	int32_t n = host_sock_recv(fd, buf, len > INT32_MAX ? INT32_MAX : (int32_t) len, gophper_msg_flags(s, flags), text, sizeof(text) - 1, &text_len);
+	int32_t n;
+	do {
+		n = host_sock_recv(fd, buf, len > INT32_MAX ? INT32_MAX : (int32_t) len, gophper_msg_flags(s, flags), text, sizeof(text) - 1, &text_len);
+	} while (gophper_goes_on(-n, fd, SO_RCVTIMEO));
 
 	if (n >= 0 && from != NULL && from_len != NULL) {
 		if (text_len == 0) {
@@ -780,7 +811,22 @@ static ssize_t gophper_send(struct gophper_socket *s, int fd, const void *buf, s
 			return -1;
 		}
 	}
-	return gophper_result(host_sock_send(fd, buf, len > INT32_MAX ? INT32_MAX : (int32_t) len, gophper_msg_flags(s, flags), to ? text : NULL, n));
+	int32_t sent;
+	do {
+		sent = host_sock_send(fd, buf, len > INT32_MAX ? INT32_MAX : (int32_t) len, gophper_msg_flags(s, flags), to ? text : NULL, n);
+	} while (gophper_goes_on(-sent, fd, SO_SNDTIMEO));
+	return gophper_result(sent);
+}
+
+ssize_t __wrap_read(int fd, void *buf, size_t len);
+ssize_t __wrap_write(int fd, const void *buf, size_t len);
+
+/* gophper_stdio_socket tells whether fd is a standard stream that the host has
+ * a socket for, as proc_open() gives with "socket". PHP uses it as one. */
+static bool gophper_stdio_socket(int fd)
+{
+	struct stat st;
+	return fd >= 0 && fd <= STDERR_FILENO && fstat(fd, &st) == 0 && S_ISSOCK(st.st_mode);
 }
 
 ssize_t __wrap_recv(int fd, void *buf, size_t len, int flags)
@@ -788,6 +834,10 @@ ssize_t __wrap_recv(int fd, void *buf, size_t len, int flags)
 	GOPHPER_RESOLVE(fd);
 	struct gophper_socket *s = gophper_socket_get(fd);
 	if (s == NULL) {
+		if (gophper_stdio_socket(fd)) {
+			/* Peeking asks whether the other end has gone. A read tells. */
+			return flags & MSG_PEEK ? gophper_fail(EAGAIN) : __wrap_read(fd, buf, len);
+		}
 		return __real_recv(fd, buf, len, flags);
 	}
 	return s->pipe ? gophper_fail(ENOTSOCK) : gophper_recv(s, fd, buf, len, flags, NULL, NULL);
@@ -798,6 +848,9 @@ ssize_t __wrap_send(int fd, const void *buf, size_t len, int flags)
 	GOPHPER_RESOLVE(fd);
 	struct gophper_socket *s = gophper_socket_get(fd);
 	if (s == NULL) {
+		if (gophper_stdio_socket(fd)) {
+			return __wrap_write(fd, buf, len);
+		}
 		return __real_send(fd, buf, len, flags);
 	}
 	return s->pipe ? gophper_fail(ENOTSOCK) : gophper_send(s, fd, buf, len, flags, NULL, 0);
@@ -817,7 +870,6 @@ ssize_t sendto(int fd, const void *buf, size_t len, int flags, const struct sock
 	return s ? gophper_send(s, fd, buf, len, flags, to, to_len) : -1;
 }
 
-bool gophper_signal_restarts(void); /* gophper_signal.c */
 
 /* The files whose reads never wait, a bit for each fd. gophper_fd_opened
  * clears it. */
@@ -830,9 +882,13 @@ void gophper_fd_opened(int fd)
 	}
 }
 
+const char *gophper_fd_path(int fd, int *flags); /* gophper_fd.c */
+bool gophper_stdio_reads(int fd); /* gophper_sys.c */
+
 /* gophper_wait_input waits for a file of WASI's to have input, where the host
  * can. WASI's own read would sit out a signal: Ctrl-C during fgets(STDIN) did
- * nothing. It returns false, with errno set, for an interrupt. */
+ * nothing. It returns false, with errno set, for an interrupt, and for an
+ * output that nothing can be read from. */
 static bool gophper_wait_input(int fd)
 {
 	if (fd < 0 || (fd < 1024 && (gophper_regular[fd / 32] & (1u << (fd % 32))))) {
@@ -847,6 +903,11 @@ static bool gophper_wait_input(int fd)
 			gophper_regular[fd / 32] |= 1u << (fd % 32);
 		}
 		return true;
+	}
+	int flags;
+	if ((fd == STDOUT_FILENO || fd == STDERR_FILENO) && !gophper_fd_path(fd, &flags) && !gophper_stdio_reads(fd)) {
+		errno = EBADF;
+		return false;
 	}
 	if (st.fs_flags & __WASI_FDFLAGS_NONBLOCK) {
 		return true;
@@ -2308,8 +2369,14 @@ static const struct {
 	int port;
 	const char *proto;
 } gophper_services[] = {
+	{"echo", 7, "tcp"}, {"echo", 7, "udp"}, {"discard", 9, "tcp"}, {"discard", 9, "udp"},
+	{"daytime", 13, "tcp"}, {"daytime", 13, "udp"}, {"ftp-data", 20, "tcp"}, {"time", 37, "tcp"}, {"time", 37, "udp"},
+	{"nicname", 43, "tcp"}, {"whois", 43, "tcp"}, {"tacacs", 49, "tcp"}, {"bootps", 67, "udp"}, {"bootpc", 68, "udp"},
+	{"tftp", 69, "udp"}, {"gopher", 70, "tcp"}, {"finger", 79, "tcp"}, {"kerberos", 88, "tcp"}, {"kerberos", 88, "udp"},
+	{"sunrpc", 111, "tcp"}, {"sunrpc", 111, "udp"}, {"auth", 113, "tcp"}, {"nntp", 119, "tcp"}, {"snmp", 161, "udp"},
+	{"snmptrap", 162, "udp"}, {"syslog", 514, "udp"}, {"ldaps", 636, "tcp"}, {"rsync", 873, "tcp"}, {"ftps", 990, "tcp"},
 	{"ftp", 21, "tcp"}, {"ssh", 22, "tcp"}, {"telnet", 23, "tcp"}, {"smtp", 25, "tcp"},
-	{"domain", 53, "udp"}, {"domain", 53, "tcp"}, {"http", 80, "tcp"}, {"pop3", 110, "tcp"},
+	{"domain", 53, "udp"}, {"domain", 53, "tcp"}, {"http", 80, "tcp"}, {"www", 80, "tcp"}, {"pop3", 110, "tcp"},
 	{"ntp", 123, "udp"}, {"imap", 143, "tcp"}, {"ldap", 389, "tcp"}, {"https", 443, "tcp"},
 	{"submission", 587, "tcp"}, {"imaps", 993, "tcp"}, {"pop3s", 995, "tcp"},
 	{"mysql", 3306, "tcp"}, {"postgresql", 5432, "tcp"}, {"redis", 6379, "tcp"},
@@ -2347,19 +2414,27 @@ struct servent *getservbyport(int port, const char *proto)
 	return NULL;
 }
 
+/* The usual lines of /etc/protocols, which minimal systems lack. */
 static const struct {
 	const char *name;
 	int number;
+	const char *alias;
 } gophper_protocols[] = {
-	{"ip", 0}, {"icmp", 1}, {"tcp", 6}, {"udp", 17}, {"ipv6", 41}, {"icmpv6", 58},
+	{"ip", 0, "IP"}, {"icmp", 1, "ICMP"}, {"igmp", 2, "IGMP"}, {"ggp", 3, "GGP"}, {"ipencap", 4, "IP-ENCAP"},
+	{"tcp", 6, "TCP"}, {"egp", 8, "EGP"}, {"udp", 17, "UDP"}, {"ipv6", 41, "IPv6"}, {"ipv6-route", 43, "IPv6-Route"},
+	{"ipv6-frag", 44, "IPv6-Frag"}, {"gre", 47, "GRE"}, {"esp", 50, "IPSEC-ESP"}, {"ah", 51, "IPSEC-AH"},
+	{"ipv6-icmp", 58, "IPv6-ICMP"}, {"icmpv6", 58, "ICMPv6"}, {"ipv6-nonxt", 59, "IPv6-NoNxt"},
+	{"ipv6-opts", 60, "IPv6-Opts"}, {"ospf", 89, "OSPFIGP"}, {"pim", 103, "PIM"}, {"sctp", 132, "SCTP"},
+	{"udplite", 136, "UDPLite"},
 };
 
 static struct protoent gophper_protoent;
-static char *gophper_protoent_aliases[1];
+static char *gophper_protoent_aliases[2];
 
 static struct protoent *gophper_protoent_fill(int i)
 {
 	gophper_protoent.p_name = (char *) gophper_protocols[i].name;
+	gophper_protoent_aliases[0] = (char *) gophper_protocols[i].alias;
 	gophper_protoent.p_aliases = gophper_protoent_aliases;
 	gophper_protoent.p_proto = gophper_protocols[i].number;
 	return &gophper_protoent;
@@ -2368,7 +2443,7 @@ static struct protoent *gophper_protoent_fill(int i)
 struct protoent *getprotobyname(const char *name)
 {
 	for (size_t i = 0; i < sizeof(gophper_protocols) / sizeof(gophper_protocols[0]); i++) {
-		if (strcmp(gophper_protocols[i].name, name) == 0) {
+		if (strcmp(gophper_protocols[i].name, name) == 0 || strcmp(gophper_protocols[i].alias, name) == 0) {
 			return gophper_protoent_fill(i);
 		}
 	}

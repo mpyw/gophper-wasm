@@ -1,5 +1,5 @@
 diff --git a/Zend/zend_fibers.h b/Zend/zend_fibers.h
-index ec495c9a..42c50033 100644
+index ec495c9a..9591924d 100644
 --- a/Zend/zend_fibers.h
 +++ b/Zend/zend_fibers.h
 @@ -22,9 +22,17 @@
@@ -22,3 +22,16 @@ index ec495c9a..42c50033 100644
  
  BEGIN_EXTERN_C()
  
+@@ -93,6 +101,12 @@ struct _zend_fiber_context {
+ 	/* Observer state */
+ 	zend_execute_data *top_observed_frame;
+ 
++#ifdef ZEND_FIBER_GOPHPER
++	/* GOPHPER: the VM's state while suspended, in the fiber's stack. A child of
++	 * pcntl_fork() goes on from there. See compat/gophper_fork.c. */
++	void *vm_state;
++#endif
++
+ 	/* Reserved for extensions */
+ 	void *reserved[ZEND_MAX_RESERVED_RESOURCES];
+ };

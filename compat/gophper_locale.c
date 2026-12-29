@@ -7,6 +7,7 @@
  * These wrap the functions of wasi-libc: setlocale, localeconv, nl_langinfo
  * and strcoll, and __nl_langinfo_l, which its strftime uses. */
 #define U_NO_DEFAULT_INCLUDE_UTF_HEADERS 1
+#include <ctype.h>
 #include <langinfo.h>
 #include <limits.h>
 #include <locale.h>
@@ -35,7 +36,9 @@ static int is_c(const char *name)
 }
 
 /* icu_name turns language[_territory][.codeset][@modifier] into ICU's name.
- * It returns 0 for another codeset than UTF-8. */
+ * It returns 0 for another codeset than UTF-8, as @euro has, and for what is a
+ * name to ICU only: deu_deu is de_DE there. PHP code tries such names for
+ * Windows, and expects no other system to know them. */
 static int icu_name(const char *name, char *out)
 {
 	size_t n = strcspn(name, ".@");
@@ -50,9 +53,24 @@ static int icu_name(const char *name, char *out)
 	if (modifier != NULL) {
 		if (!strcmp(modifier, "@latin")) script = "_Latn";
 		else if (!strcmp(modifier, "@cyrillic")) script = "_Cyrl";
-		else if (strcmp(modifier, "@euro") != 0) return 0;
+		else if (strcmp(modifier, "@euro") != 0 || *(name + n) != '.') return 0;
 	}
 	size_t language = strcspn(name, "_.@");
+	size_t territory = n - language;
+	for (size_t i = 0; i < language; i++) {
+		if (name[i] < 'a' || name[i] > 'z') return 0;
+	}
+	if (language == 3) {
+		char code[4] = {name[0], name[1], name[2], 0}, canonical[NAME_MAX_];
+		UErrorCode status = U_ZERO_ERROR;
+		if (uloc_getLanguage(code, canonical, sizeof(canonical), &status) != 3) return 0;
+	}
+	if (territory != 0) {
+		const char *t = name + language + 1;
+		int letters = territory == 3 && isupper((unsigned char) t[0]) && isupper((unsigned char) t[1]);
+		int digits = territory == 4 && isdigit((unsigned char) t[0]) && isdigit((unsigned char) t[1]) && isdigit((unsigned char) t[2]);
+		if (!letters && !digits) return 0;
+	}
 	memcpy(out, name, language);
 	strcpy(out + language, script);
 	strncat(out, name + language, n - language);

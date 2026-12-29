@@ -88,10 +88,10 @@ The CLI and php-cgi have the same extensions. No other can be loaded.
 | XML and HTML | dom, libxml, SimpleXML, soap, tidy, xml, xmlreader, xmlwriter, xsl |
 | Crypto | openssl, sodium |
 | Database | PDO, pdo_mysql, pdo_pgsql, pdo_sqlite, mysqli, mysqlnd, pgsql, redis, sqlite3 |
-| Network | curl, ftp, sockets |
+| Network | curl, ftp, ldap, memcached, sockets |
 | Images and languages | gd (AVIF, BMP, GIF, JPEG, PNG, WebP and TrueType fonts), intl |
 | Processes | pcntl, posix, shmop, sysvmsg, sysvsem, sysvshm |
-| Other | apcu, ast, pcov (off by default), Phar, session |
+| Other | apcu, ast, pcov and Xdebug (both off by default), Phar, session |
 
 These C libraries are linked in:
 
@@ -110,6 +110,8 @@ These C libraries are linked in:
 | FreeType | HarfBuzz, bzip2 |
 | libsodium | Assembly, threads |
 | bzip2 | |
+| libldap | SASL, threads |
+| libmemcached | SASL |
 | phpredis | igbinary, msgpack, compression. It is patched for PHP 8.6, and for 64-bit integers. |
 
 > [!NOTE]
@@ -158,6 +160,10 @@ Every version is pinned in `scripts/env.sh`. This table follows it.
 | msgpack-php | 3.0.1 | msgpack |
 | PCOV | Commit 3795c08 | pcov |
 | pecl-yaml | 2.3.0 | yaml |
+| OpenLDAP | 2.7.2 | ldap |
+| libmemcached-awesome | 1.1.4 | memcached |
+| php-memcached | 3.4.0 | memcached |
+| Xdebug | Commit 61a5212, for PHP 8.6 | xdebug |
 | Mozilla's CA certificates | 2026-10-20 | `ssl/cert.pem` |
 | wasi-sdk | 34.0 | The toolchain |
 | binaryen | 133 | The toolchain |
@@ -167,7 +173,7 @@ Every version is pinned in `scripts/env.sh`. This table follows it.
 
 | Area | Behavior |
 | --- | --- |
-| `PHP_OS` | `WASI` |
+| `PHP_OS`, `php_uname()` | The host's. On Windows, `WASI`. |
 | Fibers | Work. The host switches the stacks, since wasm code cannot. |
 | Processes | `proc_open()`, `exec()`, `popen()` and the rest work. The host starts the child with Go's `os/exec`. |
 | Users, groups, permissions and locks | The host's. `posix_getuid()`, `fileperms()`, `chmod()` and `flock()` ask the host. |
@@ -251,7 +257,7 @@ Two directories hold every difference from php-src.
 
 | Patch | What it changes |
 | --- | --- |
-| `0001-configure-wasi.patch` | configure leaves the switching of fibers to `compat/`, and reports `PHP_OS` as `WASI` |
+| `0001-configure-wasi.patch` | configure leaves the switching of fibers to `compat/` |
 | `0002-zend-fibers-through-go-host.patch` | A fiber's stack is a plain block, and the host hears when it ends |
 | `0003-zend-alloc-aligned-alloc-on-wasi.patch` | Zend's allocator uses `aligned_alloc()`. WASI's emulated `mmap` cannot align or partially unmap. |
 | `0004-zend-timeout-through-go-host.patch` | The execution timer goes to the host. WASI has no signals. |
@@ -261,7 +267,7 @@ Two directories hold every difference from php-src.
 | `0010-extensions-from-go-host.patch` | Registers the PHP extensions the host writes in Go, after the built-in ones start |
 | `0011-opcache-lock-file-on-wasi.patch` | opcache's lock file takes no record locks. WASI has none, and the shared memory never leaves the instance. |
 | `0012-openssl-listen-failure.patch` | Fixes `ssl://` and `tls://` servers, which took a failed `listen()` for success |
-| `0013-listen-error-text.patch` | A failed `listen()` says why. The host binds a TCP socket only when it listens. |
+| `0013-listen-error-text.patch` | A failed `listen()` says why. The host binds a TCP socket only when it listens. An accepted socket blocks, as on Linux. |
 | `0014-yield-to-the-go-scheduler.patch` | The interrupt check calls the host's `yield` every 65536 times. Go cannot preempt the translated code. |
 | `0015-stack-limit-on-wasi.patch` | PHP's stack limit knows WASI's stack, so endless recursion is an `Error` |
 | `0016-extension-lines-for-built-in-extensions.patch` | A line such as `extension=intl` does nothing, as intl is built in |
@@ -286,13 +292,45 @@ Two directories hold every difference from php-src.
 | `0035-sysvshm-through-go-host.patch` | sysvshm works on a copy of the segment, and writes its changes back to the host |
 | `0036-sysvsem-timeouts.patch` | A script that waits for a semaphore still ends at its timeout |
 | `0037-sysvmsg-64-bit-types.patch` | Message types and sizes have 64 bits |
-| `0038-fork.patch` | `pcntl_fork()` calls `compat/gophper_fork.c` |
+| `0038-fork.patch` | `pcntl_fork()` calls `compat/gophper_fork.c`. A signal handler waits for `pcntl_signal_dispatch()` unless `pcntl_async_signals()` is on. |
 | `0040-64-bit-integers-for-gmp.patch` | gmp passes PHP's 64-bit integers to `compat/include/gmp.h` |
 | `0041-64-bit-limits-in-gmp.patch` | The same for the limits it checks |
 | `0042-shutdown-numbers-in-sockets.patch` | `socket_shutdown()` takes 0, 1 and 2, as PHP documents. wasi-libc has other numbers. |
 | `0043-lengths-in-sqlite3-blobs.patch` | Seeking in a blob of sqlite3 takes 64-bit offsets |
 | `0044-lengths-in-pdo-sqlite-blobs.patch` | The same in pdo_sqlite |
 | `0045-lengths-in-posix-messages.patch` | posix prints the right limits for a process ID in its errors |
+| `0046-os-family-of-the-host.patch` | `PHP_OS_FAMILY` is the host's |
+| `0047-os-of-the-host.patch` | `PHP_OS` is the host's |
+| `0048-os-not-in-the-file-cache.patch` | opcache's file cache does not keep `PHP_OS` and `PHP_OS_FAMILY`. Another host may read the file. |
+| `0049-os-not-in-the-file-cache-arginfo.patch` | The same in the generated file |
+| `0050-lengths-in-strncmp.patch` | `strncmp()` and `strncasecmp()` take a length above 4 GB |
+| `0051-64-bit-exponents-in-bcmath.patch` | bcmath's exponents have 64 bits |
+| `0052-64-bit-exponents-in-libbcmath-header.patch` | The same in the header of its library |
+| `0053-64-bit-exponents-in-libbcmath.patch` | The same in its library |
+| `0054-64-bit-exponents-in-bcpow.patch` | The same in `bcpow()` |
+| `0055-precision-in-bcround.patch` | `bcround()` takes a precision above 4 GB |
+| `0056-lengths-in-bzread.patch` | `bzread()` takes a length above 4 GB |
+| `0057-64-bit-days-in-the-julian-calendar.patch` | Days in the Julian calendar have 64 bits |
+| `0058-swatch-beats-after-2038.patch` | `date('B')` works after 2038 |
+| `0059-lengths-in-pbkdf2.patch` | `hash_pbkdf2()` refuses a length above 4 GB |
+| `0060-intl-dates-after-2038.patch` | intl parses dates after 2038 |
+| `0061-certificates-after-2038.patch` | openssl makes certificates that end after 2038, and takes 64-bit lengths |
+| `0062-limits-and-offsets-in-pcre.patch` | `preg_*` functions take 64-bit limits and offsets |
+| `0063-lengths-in-large-objects.patch` | `pg_lo_read()` takes a length above 4 GB |
+| `0064-lengths-in-phar-files.patch` | `Phar::addFile()` and others take a length above 4 GB |
+| `0065-lengths-in-metaphone.patch` | `metaphone()` takes a length above 4 GB |
+| `0066-microtime-after-2038.patch` | `microtime()` works after 2038 |
+| `0067-argon2-costs.patch` | Argon2's costs may be above 4 GB. They fail with PHP's own error. |
+| `0068-64-bit-numbers-in-versions.patch` | `version_compare()` compares 64-bit numbers |
+| `0069-lengths-in-zip-entries.patch` | `ZipArchive` takes a length above 4 GB |
+| `0070-zend-extension-lines-for-built-in-extensions.patch` | A line such as `zend_extension=xdebug` does nothing, as Xdebug is built in |
+| `0071-large-files-in-ftruncate-header.patch` | `ftruncate()` takes a size above 4 GB |
+| `0072-large-files-in-ftruncate-plain.patch` | The same for plain files |
+| `0073-large-files-in-ftruncate.patch` | The same in the stream layer |
+| `0074-large-files-in-ftruncate-userspace.patch` | The same for stream wrappers written in PHP |
+| `0075-limits-in-imageresolution.patch` | `imageresolution()` checks its limits as a 64-bit PHP does |
+| `0076-keepalive-of-accepted-sockets.patch` | An accepted socket keeps the keepalive time of its server on every host |
+| `0078-sig-err-in-pcntl.patch` | `SIG_ERR` is -1 |
 
 ### scripts/ext/
 
@@ -311,12 +349,12 @@ C code for what wasi-libc lacks. It is linked into PHP.
 
 | File | What it provides |
 | --- | --- |
-| `gophper_compat.c`, `include/` | Small POSIX pieces: `mkstemp`, `tmpfile`, `syslog` to stderr, `umask`, file modes, process IDs. `tzset` does nothing, since PHP has its own time zones. |
+| `gophper_compat.c`, `include/` | Small POSIX pieces: `mkstemp`, `tmpfile`, `syslog` to stderr, named pipes, `umask`, file modes, process IDs. `tzset` does nothing, since PHP has its own time zones. |
 | `include/sys/socket.h` | Declares `socket()` and the rest, which wasi-libc hides, so that a library's configure finds them |
 | `gophper_net.c` | Sockets, `socketpair` and DNS through the host. It takes over `read`, `poll` and the rest for socket and pipe fds. |
 | `gophper_fd.c` | `dup`, `dup2` and `F_DUPFD`. WASI cannot duplicate an fd, so a duplicate is an alias. It also remembers the path of each open file, for child processes. |
 | `gophper_dns.c`, `include/resolv.h` | `res_search` through the host, and `dn_expand`, for `dns_get_record()` |
-| `gophper_sys.c`, `include/sys/resource.h` | Users and groups, file permissions and owners, `flock`, the host name, the load averages, and resource limits, through the host |
+| `gophper_sys.c`, `include/sys/resource.h` | Users and groups, file permissions and owners, `flock`, free disk space, file times, the host name, the load averages, and resource limits, through the host |
 | `gophper_iconv.c`, `gophper_iconv_tables.h` | `iconv()` as glibc has it: `//IGNORE`, `//TRANSLIT`, more encodings, and an error for a character the target lacks |
 | `gophper_fiber.c` | Switches fibers through the host |
 | `gophper_fork.c` | `pcntl_fork()`. The host copies the memory, and the child goes on from PHP's own stack. |
@@ -326,7 +364,7 @@ C code for what wasi-libc lacks. It is linked into PHP.
 | `gophper_gettext.c`, `include/libintl.h` | `gettext()`, as glibc has it |
 | `gophper_readline.c`, `include/readline/` | A line editor with GNU readline's interface |
 | `gophper_gmp.c`, `include/gmp.h` | The functions of GMP that PHP calls, on LibTomMath |
-| `gophper_signal.c` | Signal handlers, masks, `sigwaitinfo` and `alarm`. The host delivers signals by interrupting the VM. |
+| `gophper_signal.c`, `include/signal.h` | Signal handlers, masks, `sigwaitinfo` and `alarm`. The header gives `SIG_IGN` its usual value, 1. The host delivers signals by interrupting the VM. |
 | `gophper_proc.c`, `include/spawn.h` | `posix_spawn`, `waitpid`, `wait4`, `waitid`, `kill`, `pipe` and `popen`, through the host |
 | `gophper_dl.c` | `dlopen` and friends, which always fail |
 | `gophper_main.c` | `main()`, which starts the CLI or php-cgi |
@@ -375,6 +413,11 @@ The ElePHPant was designed by Vincent Pontier.
 | PCOV | pcov | PHP License 3.01 | `pcov.txt` |
 | pecl-yaml | yaml | MIT | `yaml.txt` |
 | LibYAML | yaml | MIT | `libyaml.txt` |
+| OpenLDAP (libldap, liblber) | ldap | OpenLDAP Public License | `openldap.txt` |
+| libmemcached-awesome | memcached | BSD 3-Clause | `libmemcached.txt` |
+| php-memcached | memcached | PHP License 3.01 | `memcached.txt` |
+| FastLZ, in php-memcached | memcached | MIT | `fastlz.txt` |
+| Xdebug | xdebug | Xdebug License 1.03 | `xdebug.txt` |
 | LibTomMath | gmp | Unlicense | `libtommath.txt` |
 | nghttp2, libssh2 | curl | MIT, BSD 3-Clause | `nghttp2.txt`, `libssh2.txt` |
 | Brotli, Zstandard | curl, zip, redis | MIT, BSD 3-Clause | `brotli.txt`, `zstd.txt` |
@@ -386,8 +429,6 @@ The ElePHPant was designed by Vincent Pontier.
 | Oniguruma | mbstring | BSD 2-Clause | `oniguruma.txt` |
 | libxslt | xsl | MIT | `libxslt.txt` |
 | HTML Tidy | tidy | W3C (MIT-style) | `tidy.txt` |
-| libmbfl, in PHP | mbstring | LGPL 2.1 | `lgpl-2.1.txt` |
-| libbcmath, in PHP | bcmath | LGPL 2.1 | `lgpl-2.1.txt` |
 | Lexbor, in PHP | dom, uri | Apache 2.0 | `lexbor.txt` |
 | uriparser, in PHP | uri | BSD 3-Clause | `uriparser.txt` |
 | timelib, in PHP | date | MIT | `timelib.txt` |
@@ -395,6 +436,7 @@ The ElePHPant was designed by Vincent Pontier.
 | libavifinfo, in PHP | `getimagesize()` | BSD 2-Clause | `libavifinfo.txt` |
 
 gd is based in part on the work of the Independent JPEG Group.
+This product includes Xdebug software, freely available from <https://xdebug.org/>.
 Portions of this software are copyright © The FreeType Project (<https://freetype.org>). All rights reserved.
 
 > [!IMPORTANT]

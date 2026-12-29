@@ -1,7 +1,16 @@
 diff --git a/ext/openssl/xp_ssl.c b/ext/openssl/xp_ssl.c
-index 15b7371f..1bdb2b08 100644
+index 15b7371f..d3d40154 100644
 --- a/ext/openssl/xp_ssl.c
 +++ b/ext/openssl/xp_ssl.c
+@@ -3565,7 +3565,7 @@ static inline int php_openssl_tcp_sockop_accept(php_stream *stream, php_openssl_
+ 		memcpy(clisockdata, sock, sizeof(clisockdata->s));
+ 
+ 		clisockdata->s.socket = clisock;
+-#ifdef __linux__
++#if defined(__linux__) || defined(__wasi__) /* GOPHPER: nor with the Go host */
+ 		/* O_NONBLOCK is not inherited on Linux */
+ 		clisockdata->s.is_blocked = true;
+ #endif
 @@ -3884,8 +3884,12 @@ static int php_openssl_sockop_set_option(php_stream *stream, int option, int val
  
  				case STREAM_XPORT_OP_LISTEN:

@@ -1,5 +1,5 @@
 diff --git a/ext/sockets/sockets.c b/ext/sockets/sockets.c
-index 6776ae4e..3cd5dd31 100644
+index 6776ae4e..604c5322 100644
 --- a/ext/sockets/sockets.c
 +++ b/ext/sockets/sockets.c
 @@ -79,6 +79,18 @@
@@ -21,3 +21,75 @@ index 6776ae4e..3cd5dd31 100644
  #include "sockets_arginfo.h"
  
  ZEND_DECLARE_MODULE_GLOBALS(sockets)
+@@ -957,7 +969,7 @@ PHP_FUNCTION(socket_read)
+ 		RETURN_FALSE;
+ 	}
+ 
+-	tmpbuf = zend_string_alloc(length, 0);
++	tmpbuf = zend_string_alloc(zend_long_to_size(length), 0); /* GOPHPER: it may be above SIZE_MAX */
+ 
+ 	if (type == PHP_NORMAL_READ) {
+ 		retval = php_read(php_sock, ZSTR_VAL(tmpbuf), length, 0);
+@@ -1443,7 +1455,7 @@ PHP_FUNCTION(socket_recv)
+ 		RETURN_FALSE;
+ 	}
+ 
+-	recv_buf = zend_string_alloc(len, 0);
++	recv_buf = zend_string_alloc(zend_long_to_size(len), 0); /* GOPHPER: it may be above SIZE_MAX */
+ 
+ 	if ((retval = recv(php_sock->bsd_socket, ZSTR_VAL(recv_buf), len, flags)) < 1) {
+ 		zend_string_efree(recv_buf);
+@@ -1487,7 +1499,7 @@ PHP_FUNCTION(socket_send)
+ 		RETURN_THROWS();
+ 	}
+ 
+-	retval = send(php_sock->bsd_socket, buf, (buf_len < (size_t)len ? buf_len : (size_t)len), flags);
++	retval = send(php_sock->bsd_socket, buf, (buf_len < zend_long_to_size(len) ? buf_len : zend_long_to_size(len)) /* GOPHPER: as above */, flags);
+ 
+ 	if (retval == (size_t)-1) {
+ 		PHP_SOCKET_ERROR(php_sock, "Unable to write to socket", errno);
+@@ -1571,7 +1583,7 @@ PHP_FUNCTION(socket_recvfrom)
+ 		RETURN_FALSE;
+ 	}
+ 
+-	recv_buf = zend_string_alloc(length + 1, 0);
++	recv_buf = zend_string_alloc(zend_long_to_size(length + 1), 0); /* GOPHPER: it may be above SIZE_MAX */
+ 
+ 	switch (php_sock->type) {
+ 		case AF_UNIX:
+@@ -1757,7 +1769,7 @@ PHP_FUNCTION(socket_sendto)
+ 			s_un.sun_family = AF_UNIX;
+ 			memcpy(s_un.sun_path, ZSTR_VAL(addr), ZSTR_LEN(addr) + 1);
+ 
+-			retval = sendto(php_sock->bsd_socket, buf, ((size_t)len > buf_len) ? buf_len : (size_t)len,	flags, (struct sockaddr *) &s_un, SUN_LEN(&s_un));
++			retval = sendto(php_sock->bsd_socket, buf, (zend_long_to_size(len) > buf_len) ? buf_len : zend_long_to_size(len) /* GOPHPER: as above */,	flags, (struct sockaddr *) &s_un, SUN_LEN(&s_un));
+ 			break;
+ 
+ 		case AF_INET:
+@@ -1774,7 +1786,7 @@ PHP_FUNCTION(socket_sendto)
+ 				RETURN_FALSE;
+ 			}
+ 
+-			retval = sendto(php_sock->bsd_socket, buf, ((size_t)len > buf_len) ? buf_len : (size_t)len, flags, (struct sockaddr *) &sin, sizeof(sin));
++			retval = sendto(php_sock->bsd_socket, buf, (zend_long_to_size(len) > buf_len) ? buf_len : zend_long_to_size(len) /* GOPHPER: as above */, flags, (struct sockaddr *) &sin, sizeof(sin));
+ 			break;
+ #ifdef HAVE_IPV6
+ 		case AF_INET6:
+@@ -1791,7 +1803,7 @@ PHP_FUNCTION(socket_sendto)
+ 				RETURN_FALSE;
+ 			}
+ 
+-			retval = sendto(php_sock->bsd_socket, buf, ((size_t)len > buf_len) ? buf_len : (size_t)len, flags, (struct sockaddr *) &sin6, sizeof(sin6));
++			retval = sendto(php_sock->bsd_socket, buf, (zend_long_to_size(len) > buf_len) ? buf_len : zend_long_to_size(len) /* GOPHPER: as above */, flags, (struct sockaddr *) &sin6, sizeof(sin6));
+ 			break;
+ #endif
+ #ifdef AF_PACKET
+@@ -1805,7 +1817,7 @@ PHP_FUNCTION(socket_sendto)
+ 			sll.sll_family = AF_PACKET;
+ 			sll.sll_ifindex = (int)port;
+ 
+-			retval = sendto(php_sock->bsd_socket, buf, ((size_t)len > buf_len) ? buf_len : (size_t)len, flags, (struct sockaddr *)&sll, sizeof(sll));
++			retval = sendto(php_sock->bsd_socket, buf, (zend_long_to_size(len) > buf_len) ? buf_len : zend_long_to_size(len) /* GOPHPER: as above */, flags, (struct sockaddr *)&sll, sizeof(sll));
+ 			break;
+ #endif
+ 		default:

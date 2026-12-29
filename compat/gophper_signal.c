@@ -77,6 +77,10 @@ static void gophper_to_set(uint64_t bits, sigset_t *set)
 	}
 }
 
+/* What wasi-libc has for SIG_IGN, a function. The libraries are built with
+ * it, and PHP with the usual 1 of compat/include/signal.h: scripts see it. */
+void __SIG_IGN(int sig);
+
 static void gophper_sig_tell_host(void)
 {
 	uint64_t handled = 0, ignored = 0;
@@ -92,6 +96,21 @@ static void gophper_sig_tell_host(void)
 	 * drop SIGCHLD without a handler, and sigwaitinfo() would miss it. */
 	handled |= gophper_blocked & ~ignored;
 	host_sig_watch((int64_t) handled, (int64_t) ignored);
+}
+
+/* gophper_signals_inherited is what a child process starts with: the signals
+ * that are ignored here, and the blocked ones, which it does not get either.
+ * SIGPIPE is not among them. The CLI always ignores it, and a child is better
+ * off with the default. */
+int64_t gophper_signals_inherited(void)
+{
+	uint64_t out = gophper_blocked;
+	for (int sig = 1; sig < GOPHPER_SIGS; sig++) {
+		if (gophper_actions[sig].sa_handler == SIG_IGN) {
+			out |= gophper_bit(sig);
+		}
+	}
+	return (int64_t) (out & ~(gophper_bit(SIGPIPE) | gophper_bit(SIGKILL) | gophper_bit(SIGSTOP)));
 }
 
 /* Signals whose default action is to do nothing. */
@@ -249,6 +268,9 @@ int sigaction(int sig, const struct sigaction *__restrict act, struct sigaction 
 	}
 	if (act) {
 		gophper_actions[sig] = *act;
+		if (act->sa_handler == __SIG_IGN) {
+			gophper_actions[sig].sa_handler = SIG_IGN;
+		}
 		gophper_sig_tell_host();
 		gophper_interrupt_first();
 	}
@@ -358,6 +380,9 @@ static int gophper_sigwait(const sigset_t *set, int timeout_ms)
 		}
 		int32_t r = host_sig_wait((int64_t) mask, timeout_ms);
 		if (r < 0) {
+			if (r == -EINTR) {
+				(void) gophper_signal_restarts(); /* may end PHP before it warns */
+			}
 			errno = -r;
 			return -1;
 		}

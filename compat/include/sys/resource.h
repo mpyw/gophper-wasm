@@ -1,5 +1,5 @@
 /* GOPHPER: wasi-libc's <sys/resource.h> has getrusage only, whose struct has
- * two fields. This adds the others, which getrusage leaves alone, and resource
+ * two fields. This adds the others, which compat/gophper_sys.c gets from the host, and resource
  * limits, which compat/gophper_compat.c keeps. */
 #ifndef _GOPHPER_SYS_RESOURCE_H
 #define _GOPHPER_SYS_RESOURCE_H

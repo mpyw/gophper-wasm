@@ -1,0 +1,13 @@
+diff --git a/ext/phar/func_interceptors.c b/ext/phar/func_interceptors.c
+index e4cf1933..01089854 100644
+--- a/ext/phar/func_interceptors.c
++++ b/ext/phar/func_interceptors.c
+@@ -202,7 +202,7 @@ PHP_FUNCTION(phar_file_get_contents) /* {{{ */
+ 		}
+ 
+ 		/* uses mmap if possible */
+-		contents = php_stream_copy_to_mem(stream, maxlen, 0);
++		contents = php_stream_copy_to_mem(stream, zend_long_to_size(maxlen), 0); /* GOPHPER: it may be above SIZE_MAX */
+ 		if (contents && ZSTR_LEN(contents) > 0) {
+ 			RETVAL_STR(contents);
+ 		} else if (contents) {

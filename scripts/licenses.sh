@@ -46,12 +46,15 @@ copy tidy "$SRC/tidy-html5-$TIDY_VERSION/README/LICENSE.txt"
 copy libssh2 "$SRC/libssh2-$LIBSSH2_VERSION/COPYING"
 copy libtommath "$SRC/libtommath-$LIBTOMMATH_VERSION/LICENSE"
 copy libyaml "$SRC/libyaml-$LIBYAML_VERSION/License"
+copy openldap "$SRC/openldap-$OPENLDAP_VERSION/LICENSE"
+copy libmemcached "$SRC/libmemcached-$LIBMEMCACHED_VERSION/LICENSE"
 # The extensions from PECL.
-for ext in apcu ast ds igbinary msgpack pcov yaml; do
+for ext in apcu ast ds igbinary memcached msgpack pcov xdebug yaml; do
   for name in LICENSE COPYING; do
     if [[ -f "$PHP_SRC/ext/$ext/$name" ]]; then copy "$ext" "$PHP_SRC/ext/$ext/$name"; fi
   done
 done
+copy fastlz "$PHP_SRC/ext/memcached/fastlz/LICENSE"
 # What else PHP has with a license of its own.
 copy lexbor "$PHP_SRC/ext/lexbor/LICENSE"
 copy uriparser "$PHP_SRC/ext/uri/uriparser/COPYING.BSD-3-Clause"

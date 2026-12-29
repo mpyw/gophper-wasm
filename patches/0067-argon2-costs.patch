@@ -1,0 +1,50 @@
+diff --git a/ext/standard/password.c b/ext/standard/password.c
+index 21e483bc..128a362a 100644
+--- a/ext/standard/password.c
++++ b/ext/standard/password.c
+@@ -288,15 +288,15 @@ static bool php_password_argon2_needs_rehash(const zend_string *hash, zend_array
+ 	zval *option_buffer;
+ 
+ 	if (options && (option_buffer = zend_hash_str_find(options, "memory_cost", sizeof("memory_cost")-1)) != NULL) {
+-		new_memory_cost = zval_get_long(option_buffer);
++		new_memory_cost = zend_long_to_size(zval_get_long(option_buffer)); /* GOPHPER: it may be above SIZE_MAX */
+ 	}
+ 
+ 	if (options && (option_buffer = zend_hash_str_find(options, "time_cost", sizeof("time_cost")-1)) != NULL) {
+-		new_time_cost = zval_get_long(option_buffer);
++		new_time_cost = zend_long_to_size(zval_get_long(option_buffer)); /* GOPHPER: it may be above SIZE_MAX */
+ 	}
+ 
+ 	if (options && (option_buffer = zend_hash_str_find(options, "threads", sizeof("threads")-1)) != NULL) {
+-		new_threads = zval_get_long(option_buffer);
++		new_threads = zend_long_to_size(zval_get_long(option_buffer)); /* GOPHPER: it may be above SIZE_MAX */
+ 	}
+ 
+ 	extract_argon2_parameters(hash, &v, &memory_cost, &time_cost, &threads);
+@@ -316,7 +316,7 @@ static zend_string *php_password_argon2_hash(const zend_string *password, zend_a
+ 	int status = 0;
+ 
+ 	if (options && (option_buffer = zend_hash_str_find(options, "memory_cost", sizeof("memory_cost")-1)) != NULL) {
+-		memory_cost = zval_get_long(option_buffer);
++		memory_cost = zend_long_to_size(zval_get_long(option_buffer)); /* GOPHPER: it may be above SIZE_MAX */
+ 	}
+ 
+ 	if (memory_cost > ARGON2_MAX_MEMORY || memory_cost < ARGON2_MIN_MEMORY) {
+@@ -325,7 +325,7 @@ static zend_string *php_password_argon2_hash(const zend_string *password, zend_a
+ 	}
+ 
+ 	if (options && (option_buffer = zend_hash_str_find(options, "time_cost", sizeof("time_cost")-1)) != NULL) {
+-		time_cost = zval_get_long(option_buffer);
++		time_cost = zend_long_to_size(zval_get_long(option_buffer)); /* GOPHPER: it may be above SIZE_MAX */
+ 	}
+ 
+ 	if (time_cost > ARGON2_MAX_TIME || time_cost < ARGON2_MIN_TIME) {
+@@ -334,7 +334,7 @@ static zend_string *php_password_argon2_hash(const zend_string *password, zend_a
+ 	}
+ 
+ 	if (options && (option_buffer = zend_hash_str_find(options, "threads", sizeof("threads")-1)) != NULL) {
+-		threads = zval_get_long(option_buffer);
++		threads = zend_long_to_size(zval_get_long(option_buffer)); /* GOPHPER: it may be above SIZE_MAX */
+ 	}
+ 
+ 	if (threads > ARGON2_MAX_LANES || threads == 0) {

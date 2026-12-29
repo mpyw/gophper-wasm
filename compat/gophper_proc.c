@@ -72,14 +72,16 @@ GOPHPER_IMPORT("pipe_open") int32_t host_pipe_open(int32_t read_fd, int32_t writ
 GOPHPER_IMPORT("pty_open") int32_t host_pty_open(int32_t master_fd, int32_t slave_fd);
 GOPHPER_IMPORT("proc_spawn") int32_t host_proc_spawn(const char *path, int32_t path_len, int32_t search,
 	const char *argv, int32_t argv_len, const char *envp, int32_t envp_len, const char *cwd, int32_t cwd_len,
-	const struct gophper_child_fd *fds, int32_t nfds, int32_t *pid);
+	const struct gophper_child_fd *fds, int32_t nfds, int64_t ignored, int32_t *pid);
 GOPHPER_IMPORT("proc_wait") int32_t host_proc_wait(int32_t pid, int32_t flags, int32_t *status, struct gophper_usage *usage);
 GOPHPER_IMPORT("proc_kill") int32_t host_proc_kill(int32_t pid, int32_t sig);
 
 int gophper_fd_resolve(int fd);
+bool gophper_signal_restarts(void);
 const char *gophper_fd_path(int fd, int *flags);
 int gophper_socket_kind(int fd);
 bool gophper_pipe_add(int fd);
+int64_t gophper_signals_inherited(void); /* gophper_signal.c */
 int __real_close(int);
 
 extern char **environ;
@@ -425,7 +427,7 @@ static int gophper_spawn(pid_t *pid, const char *path, bool search, const posix_
 	}
 	int32_t child = 0;
 	err = host_proc_spawn(path, (int32_t) strlen(path), search, argv_buf, argv_len, envp_buf, envp_len,
-		cwd, (int32_t) strlen(cwd), fds, nfds, &child);
+		cwd, (int32_t) strlen(cwd), fds, nfds, gophper_signals_inherited(), &child);
 	free(argv_buf);
 	free(envp_buf);
 	if (err == 0 && pid != NULL) {
@@ -459,7 +461,10 @@ pid_t wait4(pid_t pid, int *status, int options, struct rusage *ru)
 {
 	int32_t st = 0;
 	struct gophper_usage u = {0};
-	int32_t r = host_proc_wait(pid, (options & WNOHANG) ? GOPHPER_WAIT_NOHANG : 0, &st, &u);
+	int32_t r;
+	do {
+		r = host_proc_wait(pid, (options & WNOHANG) ? GOPHPER_WAIT_NOHANG : 0, &st, &u);
+	} while (r == -EINTR && gophper_signal_restarts());
 	if (r < 0) {
 		errno = -r;
 		return -1;
@@ -498,7 +503,10 @@ static int32_t gophper_child_info(pid_t pid, int32_t flags, siginfo_t *info)
 {
 	int32_t st = 0;
 	struct gophper_usage u = {0};
-	int32_t r = host_proc_wait(pid, flags, &st, &u);
+	int32_t r;
+	do {
+		r = host_proc_wait(pid, flags, &st, &u);
+	} while (r == -EINTR && gophper_signal_restarts());
 	if (r > 0) {
 		*info = (siginfo_t){.si_signo = SIGCHLD, .si_code = WIFEXITED(st) ? CLD_EXITED : CLD_KILLED};
 		info->si_pid = r;

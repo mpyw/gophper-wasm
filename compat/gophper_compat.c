@@ -168,11 +168,33 @@ char *mktemp(char *template)
 
 /* syslog: write to stderr */
 
-void openlog(const char *ident, int option, int facility) {}
-void closelog(void) {}
+static const char *gophper_log_ident;
+static int gophper_log_option;
 
+void openlog(const char *ident, int option, int facility)
+{
+	(void) facility;
+	gophper_log_ident = ident;
+	gophper_log_option = option;
+}
+
+void closelog(void)
+{
+	gophper_log_ident = NULL;
+	gophper_log_option = 0;
+}
+
+/* A line has the form that LOG_PERROR has. */
 void vsyslog(int priority, const char *format, va_list ap)
 {
+	(void) priority;
+	if (gophper_log_ident != NULL) {
+		fputs(gophper_log_ident, stderr);
+		if (gophper_log_option & LOG_PID) {
+			fprintf(stderr, "[%d]", (int) getpid());
+		}
+		fputs(": ", stderr);
+	}
 	vfprintf(stderr, format, ap);
 	fputc('\n', stderr);
 }
@@ -257,8 +279,15 @@ long __wrap_sysconf(int name)
 	return __real_sysconf(name);
 }
 
-/* Special files cannot be made in WASI. */
+/* Of the special files, only a FIFO can be made. See gophper_sys.c. */
 
-int mkfifo(const char *path, mode_t mode) { (void) path; (void) mode; errno = ENOSYS; return -1; }
-int mknod(const char *path, mode_t mode, dev_t dev) { (void) path; (void) mode; (void) dev; errno = ENOSYS; return -1; }
+int mknod(const char *path, mode_t mode, dev_t dev)
+{
+	(void) dev;
+	if (S_ISFIFO(mode)) {
+		return mkfifo(path, mode & ~S_IFMT);
+	}
+	errno = EPERM; /* what a user other than root gets */
+	return -1;
+}
 

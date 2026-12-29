@@ -1,5 +1,5 @@
 diff --git a/ext/standard/string.c b/ext/standard/string.c
-index b8735b70..2b90ed22 100644
+index b8735b70..46be8b0e 100644
 --- a/ext/standard/string.c
 +++ b/ext/standard/string.c
 @@ -188,7 +188,7 @@ static void php_spn_common_handler(INTERNAL_FUNCTION_PARAMETERS, bool is_strspn)
@@ -38,7 +38,7 @@ index b8735b70..2b90ed22 100644
  		zend_argument_value_error(3, "must be contained in argument #1 ($haystack)");
  		RETURN_THROWS();
  	}
-@@ -2105,7 +2105,7 @@ PHP_FUNCTION(strrpos)
+@@ -2105,20 +2105,20 @@ PHP_FUNCTION(strrpos)
  	ZEND_PARSE_PARAMETERS_END();
  
  	if (offset >= 0) {
@@ -47,7 +47,13 @@ index b8735b70..2b90ed22 100644
  			zend_argument_value_error(3, "must be contained in argument #1 ($haystack)");
  			RETURN_THROWS();
  		}
-@@ -2118,7 +2118,7 @@ PHP_FUNCTION(strrpos)
+ 		p = ZSTR_VAL(haystack) + (size_t)offset;
+ 		e = ZSTR_VAL(haystack) + ZSTR_LEN(haystack);
+ 	} else {
+-		if (offset < -ZEND_LONG_MAX || (size_t)(-offset) > ZSTR_LEN(haystack)) {
++		if (offset < -ZEND_LONG_MAX || (zend_ulong)(-offset) > ZSTR_LEN(haystack) /* GOPHPER: size_t has 32 bits. */) {
+ 			zend_argument_value_error(3, "must be contained in argument #1 ($haystack)");
+ 			RETURN_THROWS();
  		}
  
  		p = ZSTR_VAL(haystack);
@@ -65,6 +71,15 @@ index b8735b70..2b90ed22 100644
  				zend_argument_value_error(3, "must be contained in argument #1 ($haystack)");
  				RETURN_THROWS();
  			}
+@@ -2163,7 +2163,7 @@ PHP_FUNCTION(strripos)
+ 			e = ZSTR_VAL(haystack) + ZSTR_LEN(haystack) - 1;
+ 		} else {
+ 			p = ZSTR_VAL(haystack);
+-			if (offset < -ZEND_LONG_MAX || (size_t)(-offset) > ZSTR_LEN(haystack)) {
++			if (offset < -ZEND_LONG_MAX || (zend_ulong)(-offset) > ZSTR_LEN(haystack) /* GOPHPER: size_t has 32 bits. */) {
+ 				zend_argument_value_error(3, "must be contained in argument #1 ($haystack)");
+ 				RETURN_THROWS();
+ 			}
 @@ -2181,7 +2181,7 @@ PHP_FUNCTION(strripos)
  
  	haystack_dup = zend_string_tolower(haystack);
@@ -74,7 +89,15 @@ index b8735b70..2b90ed22 100644
  			zend_string_release_ex(haystack_dup, 0);
  			zend_argument_value_error(3, "must be contained in argument #1 ($haystack)");
  			RETURN_THROWS();
-@@ -2196,7 +2196,7 @@ PHP_FUNCTION(strripos)
+@@ -2189,14 +2189,14 @@ PHP_FUNCTION(strripos)
+ 		p = ZSTR_VAL(haystack_dup) + offset;
+ 		e = ZSTR_VAL(haystack_dup) + ZSTR_LEN(haystack);
+ 	} else {
+-		if (offset < -ZEND_LONG_MAX || (size_t)(-offset) > ZSTR_LEN(haystack)) {
++		if (offset < -ZEND_LONG_MAX || (zend_ulong)(-offset) > ZSTR_LEN(haystack) /* GOPHPER: size_t has 32 bits. */) {
+ 			zend_string_release_ex(haystack_dup, 0);
+ 			zend_argument_value_error(3, "must be contained in argument #1 ($haystack)");
+ 			RETURN_THROWS();
  		}
  
  		p = ZSTR_VAL(haystack_dup);

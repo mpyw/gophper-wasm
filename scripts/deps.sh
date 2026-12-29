@@ -500,6 +500,40 @@ build_libyaml() {
   mark_done libyaml "$LIBYAML_VERSION"
 }
 
+# For the ldap extension.
+build_openldap() {
+  done_stamp openldap "$OPENLDAP_VERSION" && return
+  fetch "https://www.openldap.org/software/download/OpenLDAP/openldap-release/openldap-$OPENLDAP_VERSION.tgz" "openldap-$OPENLDAP_VERSION"
+  # Its configure runs a test program for select(), and checks for functions
+  # that are in compat/.
+  export ac_cv_func_memcmp_working=yes ac_cv_func_select=yes ac_cv_func_poll=yes ac_cv_func_socket=yes ac_cv_func_getaddrinfo=yes ac_cv_func_getnameinfo=yes \
+    ac_cv_func_gai_strerror=yes ac_cv_func_inet_ntop=yes \
+    ac_cv_func_vsnprintf=yes ac_cv_func_snprintf=yes ac_cv_func_vprintf=yes ac_cv_func_hstrerror=yes ac_cv_func_getpwuid=yes
+  CFLAGS="$DEP_CFLAGS -DNDEBUG" CPPFLAGS="-I$DEPS/include" LDFLAGS="$LDFLAGS -L$DEPS/lib" PKG_CONFIG_LIBDIR="$DEPS/lib/pkgconfig" PKG_CONFIG_PATH="" \
+    ./configure --host=wasm32-wasi --build="$BUILD_TRIPLE" --prefix="$DEPS" --enable-static --disable-shared \
+    --with-yielding-select=yes --without-threads --without-cyrus-sasl --with-tls=openssl --disable-slapd --disable-syslog --enable-ipv6
+  make -C include
+  make -C libraries/liblber -j"$NPROC" liblber.la
+  make -C libraries/libldap -j"$NPROC" libldap.la
+  # Not make install, which wants the tools as well.
+  cp include/{lber,lber_types,ldap,ldap_cdefs,ldap_features,ldap_schema,ldap_utf8,ldif}.h "$DEPS/include/"
+  cp libraries/liblber/.libs/liblber.a libraries/libldap/.libs/libldap.a "$DEPS/lib/"
+  cp libraries/liblber/lber.pc libraries/libldap/ldap.pc "$DEPS/lib/pkgconfig/"
+  mark_done openldap "$OPENLDAP_VERSION"
+}
+
+# For the memcached extension.
+build_libmemcached() {
+  done_stamp libmemcached "$LIBMEMCACHED_VERSION" && return
+  fetch "https://github.com/awesomized/libmemcached/archive/refs/tags/$LIBMEMCACHED_VERSION.tar.gz" "libmemcached-$LIBMEMCACHED_VERSION"
+  # The command line tools do not link without compat/.
+  sed -i.bak '/add_subdirectory(bin)/d' src/CMakeLists.txt
+  cmake_install -DBUILD_TESTING=OFF -DBUILD_DOCS=OFF -DENABLE_SASL=OFF -DENABLE_MEMASLAP=OFF -DENABLE_HASH_HSIEH=ON
+  # What a static library needs is missing there.
+  sed -i.bak 's/-lmemcached -lmemcachedutil/-lmemcachedutil -lmemcached -lhashkit/' "$DEPS/lib/pkgconfig/libmemcached.pc"
+  mark_done libmemcached "$LIBMEMCACHED_VERSION"
+}
+
 # The sources of the extensions in PECL. scripts/build.sh puts them in php-src.
 build_pecl() {
   local name repo tag
@@ -516,7 +550,7 @@ build_pecl() {
 
 libs=("$@")
 [[ ${#libs[@]} -gt 0 ]] || libs=(zlib bzip2 zstd xz brotli libxml2 libxslt sqlite openssl libpq libsodium libzip nghttp2 libssh2 curl
-  libpng libjpeg libwebp freetype libaom libavif icu oniguruma tidy argon2 libtommath libyaml phpredis pecl)
+  libpng libjpeg libwebp freetype libaom libavif icu oniguruma tidy argon2 libtommath libyaml openldap libmemcached phpredis pecl)
 for lib in "${libs[@]}"; do
   ( "build_$lib" )
 done

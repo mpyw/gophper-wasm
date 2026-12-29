@@ -36,6 +36,9 @@ void gophper_fd_forget(int fd);
 const char *gophper_fd_path(int fd, int *flags);
 int gophper_socket_kind(int fd);
 void gophper_stat_fill(const char *path, struct stat *st, int follow);
+void gophper_stdio_fill(int fd, struct stat *st);
+__attribute__((import_module("gophper"), import_name("stdio_seek")))
+int32_t host_stdio_seek(int32_t fd, int64_t off, int32_t whence, int64_t *at);
 
 int __real_open(const char *, int, ...);
 void gophper_fd_opened(int fd); /* gophper_net.c */
@@ -301,6 +304,8 @@ int __wrap_fstat(int fd, struct stat *st)
 		const char *path = gophper_fd_path(fd, &flags);
 		if (path != NULL) {
 			gophper_stat_fill(path, st, 1);
+		} else if (fd <= STDERR_FILENO) {
+			gophper_stdio_fill(fd, st);
 		}
 		return 0;
 	}
@@ -318,14 +323,35 @@ off_t __wrap_lseek(int fd, off_t off, int whence)
 		errno = ESPIPE;
 		return -1;
 	}
-	return __real_lseek(fd, off, whence);
+	if (whence != SEEK_SET && whence != SEEK_CUR && whence != SEEK_END) {
+		errno = EINVAL; /* WASI has a byte for it, and would cut it. */
+		return -1;
+	}
+	off_t at = __real_lseek(fd, off, whence);
+	if (at < 0 && errno == EBADF && fd <= STDERR_FILENO) {
+		/* WASI does not seek in the standard streams. */
+		int err = host_stdio_seek(fd, off, whence, &at);
+		if (err != 0) {
+			errno = err;
+			return -1;
+		}
+	}
+	return at;
 }
+/* What <unistd.h> makes of lseek(fd, 0, SEEK_CUR). */
+off_t __wrap___wasilibc_tell(int fd) { return __wrap_lseek(fd, 0, SEEK_CUR); }
 int __wrap_ftruncate(int fd, off_t len) { GOPHPER_RESOLVE(fd); return __real_ftruncate(fd, len); }
 int __wrap_fsync(int fd) { GOPHPER_RESOLVE(fd); return __real_fsync(fd); }
 int __wrap_fdatasync(int fd) { GOPHPER_RESOLVE(fd); return __real_fdatasync(fd); }
 int __wrap_futimens(int fd, const struct timespec ts[2]) { GOPHPER_RESOLVE(fd); return __real_futimens(fd, ts); }
 int __wrap_isatty(int fd) { fd = gophper_fd_resolve(fd); return fd < 0 ? 0 : __real_isatty(fd); }
-int __wrap_fstatvfs(int fd, struct statvfs *st) { GOPHPER_RESOLVE(fd); return __real_fstatvfs(fd, st); }
+int __wrap_fstatvfs(int fd, struct statvfs *st)
+{
+	GOPHPER_RESOLVE(fd);
+	int flags;
+	const char *path = gophper_fd_path(fd, &flags);
+	return path != NULL ? statvfs(path, st) : __real_fstatvfs(fd, st);
+}
 
 DIR *__wrap_fdopendir(int fd)
 {

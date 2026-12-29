@@ -19,6 +19,8 @@
 
 #include <errno.h>
 
+void gophper_fiber_revive(zend_fiber *fiber); /* Zend/zend_fibers.c */
+
 /* The PID of the child, or -errno. The host copies the instance meanwhile, and
  * the copy starts in gophper_fork_child. See ABI.md. */
 __attribute__((import_module("gophper"), import_name("proc_fork"))) int32_t host_proc_fork(void);
@@ -47,20 +49,19 @@ static bool passes_on(const zend_function *f)
 	return false;
 }
 
-/* gophper_fork_obstacle returns what keeps a child from going on, or NULL. */
-static zend_string *gophper_fork_obstacle(void)
+/* SUSPENDED_FIBERS runs the block after it for each fiber that waits. */
+#define SUSPENDED_FIBERS(fiber) \
+	for (uint32_t i_ = 1; i_ < EG(objects_store).top; i_++) \
+		if (IS_OBJ_VALID(EG(objects_store).object_buckets[i_]) \
+				&& EG(objects_store).object_buckets[i_]->ce == zend_ce_fiber \
+				&& (fiber = (zend_fiber *) EG(objects_store).object_buckets[i_])->context.status == ZEND_FIBER_STATUS_SUSPENDED)
+
+/* frames_obstacle returns what keeps a child from going on, or NULL. It looks
+ * at the calls from ex down to the one that bottom called. bottom is NULL for
+ * the script itself. */
+static zend_string *frames_obstacle(const zend_execute_data *ex, const zend_execute_data *bottom)
 {
-	if (strcmp(sapi_module.name, "cli") != 0) {
-		return zend_strpprintf(0, "in the %s SAPI", sapi_module.name);
-	}
-	if (zend_execute_ex != execute_ex) {
-		/* Each function of the script then has C code waiting for it. */
-		return zend_strpprintf(0, "with an extension that replaces the VM, such as pcov with pcov.enabled=1");
-	}
-	if (EG(active_fiber)) {
-		return zend_strpprintf(0, "inside a fiber");
-	}
-	for (const zend_execute_data *ex = EG(current_execute_data); ex; ex = ex->prev_execute_data) {
+	for (; ex != bottom; ex = ex->prev_execute_data) {
 		if (ZEND_CALL_INFO(ex) & ZEND_CALL_GENERATOR) {
 			return zend_strpprintf(0, "inside a generator");
 		}
@@ -68,11 +69,11 @@ static zend_string *gophper_fork_obstacle(void)
 			continue; /* The VM called it, and has no C stack for that. */
 		}
 		const zend_execute_data *caller = ex->prev_execute_data;
-		if (!caller) {
-			if (ZEND_CALL_INFO(ex) & ZEND_CALL_CODE) {
-				return NULL; /* The script itself. */
+		if (caller == bottom) {
+			if (bottom ? ZEND_USER_CODE(ex->func->type) : (ZEND_CALL_INFO(ex) & ZEND_CALL_CODE) != 0) {
+				return NULL; /* The script itself, or the fiber's function. */
 			}
-			return zend_strpprintf(0, "inside a function that PHP calls at the end");
+			return zend_strpprintf(0, bottom ? "inside a built-in function" : "inside a function that PHP calls at the end");
 		}
 		if (!caller->func || !passes_on(caller->func)) {
 			if (!caller->func || ZEND_USER_CODE(caller->func->type)) {
@@ -81,6 +82,40 @@ static zend_string *gophper_fork_obstacle(void)
 			const zend_class_entry *scope = caller->func->common.scope;
 			return zend_strpprintf(0, "inside a callback of %s%s%s()", scope ? ZSTR_VAL(scope->name) : "",
 				scope ? "::" : "", ZSTR_VAL(caller->func->common.function_name));
+		}
+	}
+	return NULL;
+}
+
+/* gophper_fork_obstacle returns what keeps a child from going on, or NULL. */
+static zend_string *gophper_fork_obstacle(void)
+{
+	if (strcmp(sapi_module.name, "cli") != 0) {
+		return zend_strpprintf(0, "in the %s SAPI", sapi_module.name);
+	}
+	if (zend_execute_ex != execute_ex) {
+		/* Each function of the script then has C code waiting for it. */
+		return zend_strpprintf(0, "with an extension that replaces the VM, such as pcov or Xdebug while it is on");
+	}
+	if (EG(active_fiber)) {
+		return zend_strpprintf(0, "inside a fiber");
+	}
+	zend_string *obstacle = frames_obstacle(EG(current_execute_data), NULL);
+	if (obstacle) {
+		return obstacle;
+	}
+	zend_fiber *fiber;
+	SUSPENDED_FIBERS(fiber) {
+		const zend_function *f = fiber->execute_data->func;
+		if (f->type != ZEND_INTERNAL_FUNCTION || f->common.scope != zend_ce_fiber) {
+			/* An extension suspended it, and has something left to do. */
+			return zend_strpprintf(0, "while an extension has a fiber suspended");
+		}
+		obstacle = frames_obstacle(fiber->execute_data, fiber->stack_bottom);
+		if (obstacle) {
+			zend_string *all = zend_strpprintf(0, "while a fiber is suspended %s", ZSTR_VAL(obstacle));
+			zend_string_release(obstacle);
+			return all;
 		}
 	}
 	return NULL;
@@ -100,9 +135,6 @@ pid_t gophper_fork(void)
 	fflush(NULL); /* Or both would write what is in the buffers. */
 	int32_t pid = host_proc_fork();
 	if (pid < 0) {
-		if (pid == -ENOTSUP) {
-			php_error_docref(NULL, E_WARNING, "Cannot fork while a fiber is suspended");
-		}
 		errno = -pid;
 		return -1;
 	}
@@ -151,12 +183,12 @@ static zend_execute_data *return_from(zend_execute_data *call, zval *ret)
 	return ex;
 }
 
-static void run_the_rest(void)
+/* go_on returns ret from the current call, of an internal function, and runs
+ * the callers up to the one that bottom called. */
+static void go_on(zval ret, const zend_execute_data *bottom)
 {
-	zval ret;
-	ZVAL_LONG(&ret, 0);
-	zend_execute_data *call = EG(current_execute_data); /* pcntl_fork() */
-	while (call) {
+	zend_execute_data *call = EG(current_execute_data);
+	while (call != bottom) {
 		zend_execute_data *ex = return_from(call, &ret);
 		/* The VM runs up to the frame that C called. */
 		zend_execute_data *top = ex;
@@ -181,6 +213,33 @@ static void run_the_rest(void)
 			zend_vm_stack_free_call_frame(top);
 		}
 	}
+}
+
+/* gophper_fiber_go_on is the rest of a fiber that was suspended at the fork,
+ * from Fiber::suspend() on. */
+void gophper_fiber_go_on(zend_fiber *fiber, zend_fiber_transfer *transfer)
+{
+	zval ret;
+	ZVAL_NULL(&ret);
+	if (transfer->flags & ZEND_FIBER_TRANSFER_FLAG_ERROR) {
+		zend_throw_exception_internal(Z_OBJ(transfer->value));
+	} else {
+		ZVAL_COPY_VALUE(&ret, &transfer->value);
+	}
+	ZVAL_NULL(&transfer->value);
+	transfer->flags = 0;
+	go_on(ret, fiber->stack_bottom);
+	if (EG(exception)) {
+		zval_ptr_dtor(&fiber->result);
+		ZVAL_UNDEF(&fiber->result);
+	}
+}
+
+static void run_the_rest(void)
+{
+	zval zero;
+	ZVAL_LONG(&zero, 0);
+	go_on(zero, NULL);
 	if (ZEND_HAS_OOM()) {
 		zend_handle_delayed_oom();
 	}
@@ -199,6 +258,10 @@ __attribute__((export_name("gophper_fork_child"))) int gophper_fork_child(void)
 {
 	zend_first_try {
 		php_child_init();
+		zend_fiber *fiber;
+		SUSPENDED_FIBERS(fiber) {
+			gophper_fiber_revive(fiber);
+		}
 		run_the_rest();
 	} zend_end_try();
 	php_request_shutdown(NULL);

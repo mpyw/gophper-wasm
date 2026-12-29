@@ -1,0 +1,16 @@
+diff --git a/main/network.c b/main/network.c
+index cdd16df8..51dc2582 100644
+--- a/main/network.c
++++ b/main/network.c
+@@ -883,6 +883,11 @@ PHPAPI php_socket_t php_network_accept_incoming_ex(php_socket_t srvsock,
+ 				setsockopt(clisock, IPPROTO_TCP, TCP_KEEPALIVE,
+ 						(char*)&sockvals->keepalive.keepidle, sizeof(sockvals->keepalive.keepidle));
+ 			}
++#elif defined(__wasi__)
++			/* GOPHPER: the host may be macOS. */
++			if (PHP_SOCKVAL_IS_SET(sockvals, PHP_SOCKVAL_TCP_KEEPIDLE)) {
++				setsockopt(clisock, IPPROTO_TCP, TCP_KEEPIDLE, (char*)&sockvals->keepalive.keepidle, sizeof(sockvals->keepalive.keepidle));
++			}
+ #endif
+ 		} else {
+ 			error = php_socket_errno();

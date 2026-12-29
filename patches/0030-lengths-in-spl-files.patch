@@ -1,7 +1,16 @@
 diff --git a/ext/spl/spl_directory.c b/ext/spl/spl_directory.c
-index c5dc56d4..0750caa2 100644
+index c5dc56d4..af773aef 100644
 --- a/ext/spl/spl_directory.c
 +++ b/ext/spl/spl_directory.c
+@@ -2200,7 +2200,7 @@ PHP_METHOD(SplFileObject, setMaxLineLen)
+ 		RETURN_THROWS();
+ 	}
+ 
+-	intern->u.file.max_line_len = max_len;
++	intern->u.file.max_line_len = zend_long_to_size(max_len); /* GOPHPER: it may be above SIZE_MAX */
+ } /* }}} */
+ 
+ /* {{{ Get maximum line length */
 @@ -2545,7 +2545,7 @@ PHP_METHOD(SplFileObject, fwrite)
  
  	if (!length_is_null) {

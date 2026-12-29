@@ -1,5 +1,5 @@
 diff --git a/main/streams/memory.c b/main/streams/memory.c
-index c43ddca5..fcb2185a 100644
+index c43ddca5..6efaad06 100644
 --- a/main/streams/memory.c
 +++ b/main/streams/memory.c
 @@ -130,7 +130,7 @@ static int php_stream_memory_seek(php_stream *stream, zend_off_t offset, int whe
@@ -11,7 +11,31 @@ index c43ddca5..fcb2185a 100644
  					ms->fpos = 0;
  					*newoffs = -1;
  					return -1;
-@@ -167,7 +167,7 @@ static int php_stream_memory_seek(php_stream *stream, zend_off_t offset, int whe
+@@ -144,7 +144,7 @@ static int php_stream_memory_seek(php_stream *stream, zend_off_t offset, int whe
+ 			} else {
+ 				stream->eof = 0;
+ 				stream->fatal_error = 0;
+-				ms->fpos = ms->fpos + offset;
++				ms->fpos = zend_long_to_size(offset + (zend_off_t) ms->fpos);
+ 				*newoffs = ms->fpos;
+ 				return 0;
+ 			}
+@@ -154,7 +154,7 @@ static int php_stream_memory_seek(php_stream *stream, zend_off_t offset, int whe
+ 				*newoffs = -1;
+ 				return -1;
+ 			} else {
+-				ms->fpos = offset;
++				ms->fpos = zend_long_to_size(offset);
+ 				*newoffs = ms->fpos;
+ 				stream->eof = 0;
+ 				stream->fatal_error = 0;
+@@ -162,12 +162,12 @@ static int php_stream_memory_seek(php_stream *stream, zend_off_t offset, int whe
+ 			}
+ 		case SEEK_END:
+ 			if (offset > 0) {
+-				ms->fpos = ZSTR_LEN(ms->data) + offset;
++				ms->fpos = zend_long_to_size(offset + (zend_off_t) ZSTR_LEN(ms->data));
+ 				*newoffs = ms->fpos;
  				stream->eof = 0;
  				stream->fatal_error = 0;
  				return 0;
@@ -20,3 +44,12 @@ index c43ddca5..fcb2185a 100644
  				ms->fpos = 0;
  				*newoffs = -1;
  				return -1;
+@@ -241,7 +241,7 @@ static int php_stream_memory_set_option(php_stream *stream, int option, int valu
+ 					if (ms->mode & TEMP_STREAM_READONLY) {
+ 						return PHP_STREAM_OPTION_RETURN_ERR;
+ 					}
+-					newsize = *(size_t*)ptrparam;
++					newsize = zend_long_to_size(*(zend_off_t*)ptrparam); /* GOPHPER: see php_streams.h. */
+ 					if (newsize <= ZSTR_LEN(ms->data)) {
+ 						zend_string *new_data = zend_string_ftruncate(ms->data, newsize, 0, /* fallible */ true);
+ 						if (UNEXPECTED(!new_data)) {

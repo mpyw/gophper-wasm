@@ -1,0 +1,35 @@
+diff --git a/main/php_ini.c b/main/php_ini.c
+index 524fc5f7..a16666c0 100644
+--- a/main/php_ini.c
++++ b/main/php_ini.c
+@@ -318,11 +318,30 @@ static void php_load_php_extension_cb(void *arg)
+ 
+ /* {{{ php_load_zend_extension_cb */
+ #ifdef HAVE_LIBDL
++/* GOPHPER: opcache and Xdebug are built in, so a line that loads one in a
++ * php.ini from elsewhere is met already. ext/standard/dl.c does the same for
++ * extension=. The name may be a path, and end in .so. */
++static bool php_zend_extension_built_in(const char *filename)
++{
++	const char *slash = strrchr(filename, '/');
++	const char *name = slash ? slash + 1 : filename;
++	size_t length = strlen(name);
++	if (length > 3 && strcmp(name + length - 3, ".so") == 0) {
++		length -= 3;
++	}
++	return zend_binary_strcasecmp(name, length, ZEND_STRL("opcache")) == 0
++		|| zend_binary_strcasecmp(name, length, ZEND_STRL("xdebug")) == 0;
++}
++
+ static void php_load_zend_extension_cb(void *arg)
+ {
+ 	char *filename = *((char **) arg);
+ 	const size_t length = strlen(filename);
+ 
++	if (php_zend_extension_built_in(filename)) {
++		return;
++	}
++
+ #ifndef PHP_WIN32
+ 	(void) length;
+ #endif

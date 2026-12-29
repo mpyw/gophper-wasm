@@ -34,6 +34,8 @@ TIDY_VERSION="5.8.0"
 LIBSSH2_VERSION="1.11.1"
 LIBTOMMATH_VERSION="1.3.0"
 LIBYAML_VERSION="0.2.4"
+OPENLDAP_VERSION="2.7.2" # only libldap and liblber are built
+LIBMEMCACHED_VERSION="1.1.4"
 # Extensions from PECL, built in like PHP's own: name, repository and tag,
 # or a commit where no release builds with this PHP.
 PECL=(
@@ -41,8 +43,10 @@ PECL=(
   "ast nikic/php-ast v1.1.4"
   "ds php-ds/ext-ds v2.0.0"
   "igbinary igbinary/igbinary 3.2.16"
+  "memcached php-memcached-dev/php-memcached v3.4.0"
   "msgpack msgpack/msgpack-php v3.0.1"
   "pcov krakjoe/pcov 3795c08561d69ca7f55f693492de59a65a6a182d"
+  "xdebug xdebug/xdebug 61a5212380bbd6f4f173ac4b869ba43fc8f5168f"
   "yaml php/pecl-file_formats-yaml 2.3.0"
 )
 # Translates the binary to Go, on the Go version it supports. See
@@ -53,9 +57,10 @@ WASM2GO_TOOLCHAIN="go1.26.8"
 # The compat/ sources, and the calls they take over with --wrap.
 COMPAT_SOURCES=(gophper_compat gophper_net gophper_dl gophper_fd gophper_proc gophper_sys gophper_dns gophper_signal gophper_fiber gophper_ipc gophper_gmp gophper_locale gophper_gettext gophper_readline gophper_sqlite)
 COMPAT_WRAPS=(read write readv writev recv send close poll select fcntl ioctl accept accept4 shutdown
-  fstat lseek ftruncate fsync fdatasync futimens isatty fstatvfs fdopendir dup dup2 dup3
+  fstat lseek __wasilibc_tell ftruncate fsync fdatasync futimens isatty fstatvfs fdopendir dup dup2 dup3
   open pipe pipe2 uname gethostname stat lstat access chmod fchmod raise signal mmap mkdir inet_ntop
-  setlocale localeconv nl_langinfo __nl_langinfo_l strcoll sysconf)
+  setlocale localeconv nl_langinfo __nl_langinfo_l strcoll sysconf getrusage chdir __wasilibc_find_relpath_alloc
+  utime strptime pathconf statvfs)
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Work directories, all ignored by Git.

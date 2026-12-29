@@ -135,7 +135,7 @@ The guest side is `compat/gophper_proc.c`. It implements `pipe`, `posix_spawn`, 
 | --- | --- | --- |
 | `pipe_open` | `(read_fd, write_fd i32)` | errno. Both fds then work like stream sockets, with the `sock_*` functions. |
 | `pty_open` | `(master_fd, slave_fd i32)` | errno. Like `pipe_open`, but the two ends of a pseudo-terminal. `ENOTSUP` where the host has none. |
-| `proc_spawn` | `(path, path_len u32, search i32, argv, argv_len, envp, envp_len, cwd, cwd_len, fds u32, nfds i32, pid u32)` | errno. Writes the child's pid, an i32, to `pid`. |
+| `proc_spawn` | `(path, path_len u32, search i32, argv, argv_len, envp, envp_len, cwd, cwd_len, fds u32, nfds i32, ignored i64, pid u32)` | errno. Writes the child's pid, an i32, to `pid`. `ignored` is a bit set of the signals that the child ignores: bit n is signal n. |
 | `proc_wait` | `(pid, flags i32, status, usage u32)` | The pid, `0` with flag 1 and still running, or `-errno`. Writes a wait status, an i32, to `status`, and three i64 to `usage`: user time and system time in µs, and the peak memory in KiB. |
 | `proc_kill` | `(pid, sig i32)` | errno. `pid` is as for `kill(2)`. It reaches the instance's own children, and the instances of its [family](#fork). The guest raises its own signal itself. |
 | `proc_fork` | `()` | The PID of the copy or `-errno`. See [Fork](#fork). |
@@ -169,6 +169,7 @@ A blocking `proc_wait` returns `EINTR` when an interrupt arrives, and `EIO` once
 `proc_fork` copies the instance: its memory, its globals, and all that the host keeps for it.
 The copy starts in the export `gophper_fork_child`, which returns the exit code.
 The stack has no copy. The guest forks only where PHP needs none of it.
+The copy has no fiber but the main one. The guest makes new ones, with `fiber_new`, for those that were suspended.
 `-ENOTSUP` means that a fiber is suspended.
 
 An instance and its copies are a family. The copy has a PID that no process of the host has.
@@ -231,17 +232,24 @@ A path function returns `ENOENT` for a path with no host file behind it, and the
 | `file_range_test` | `(fd i32, path, path_len u32, type i32, start, len i64, out u32)` | errno. `fcntl(F_GETLK)`. Writes the type, start, length and process of a lock in the way, each an i64. The type is 2 if there is none. |
 | `file_range_close` | `(fd i32)` | 0. `fd` was closed, so the instance loses its record locks on that file. |
 | `host_name` | `(out u32, cap i32)` | The length of the host name, or `-errno` |
+| `host_uname` | `(out u32, cap i32)` | The length, or `-errno`. Writes the system's name, release, version and machine as `uname(2)` has them, each ending with a NUL. `-ENOSYS` on Windows, where PHP says it is on `WASI`. |
 | `create_mode` | `(mode i32)` | Nothing. The permissions of the file or directory that the next `path_open` or `path_create_directory` creates, or -1 for the default. |
 | `umask` | `()` | The umask of the host process |
 | `fiber_new` | `(entry, end, top i32)` | A number for a new stack. Its first switch calls `entry`, a function in the table, with the stack pointer at `top`. The stack ends at `end`. |
 | `fiber_switch` | `(fiber i32)` | Goes on with that stack, and returns once another switches back. 0 is the main one. The host saves the stack pointer, global 0. It sets the last global to the end of the stack in use. |
 | `fiber_free` | `(fiber i32)` | Ends a stack that will not run again |
 | `process_id` | `(what, pid, group i32)` | An ID or `-errno`. `pid` is 0 for the instance itself. See [Fork](#fork). |
+| `host_usage` | `(children i32, out u32)` | errno. `getrusage(2)` of the host process, or of its children. Writes the fields as 16 i64, with the two times in microseconds. Windows has the times of the process only. |
 | `load_average` | `(out u32)` | 0 or `-errno`. Writes the load averages of 1, 5 and 15 minutes as three f64. |
-| `path_stat` | `(path, path_len u32, follow i32, out u32)` | errno. Writes the permission bits, the uid and the gid, each a u32. |
+| `stdio_stat` | `(fd i32, out u32)` | errno. `fstat(2)` on standard stream 0, 1 or 2. Writes `st_mode`, the uid, the gid, and 1 if it can be read, each a u32. `EBADF` if it is no file of the host. |
+| `stdio_seek` | `(fd i32, offset i64, whence i32, out u32)` | errno. `lseek(2)` on such a stream. Writes the new offset, an i64. |
+| `path_stat` | `(path, path_len u32, follow i32, out u32)` | errno. Writes `st_mode`, the uid, the gid and the block size, each a u32, and the number of 512-byte blocks, a u64. |
 | `path_access` | `(path, path_len u32, mode i32)` | errno. `access(2)` on the host file. |
 | `path_chmod` | `(path, path_len u32, mode i32)` | errno |
 | `path_chown` | `(path, path_len u32, uid, gid, follow i32)` | errno. `-1` keeps the uid or the gid. |
+| `path_mkfifo` | `(path, path_len u32, mode i32)` | errno. `ENOSYS` on Windows. |
+| `path_times` | `(path, path_len u32, atime, mtime i64)` | errno. `utime(2)`, in seconds since 1970, which may be negative. |
+| `path_space` | `(path, path_len u32, out u32)` | errno. `statvfs(2)`. Writes the block size, and the number of blocks, of free ones, and of those a user may take, each a u64. |
 
 `kind` is 1 for a user by uid, 2 by name, 3 for a group by gid, and 4 by name.
 An entry is fields, each ending with a NUL.
