@@ -1,0 +1,28 @@
+diff --git a/ext/standard/dl.c b/ext/standard/dl.c
+index ca8ba57a..09ce56f9 100644
+--- a/ext/standard/dl.c
++++ b/ext/standard/dl.c
+@@ -115,6 +115,23 @@ PHPAPI int php_load_extension(const char *filename, int type, int start_now)
+ 	const char *extension_dir;
+ 	char *err1, *err2;
+ 
++	/* GOPHPER: every extension is built in, so a line such as extension=intl
++	 * in php.ini has what it asks for. */
++	if (type == MODULE_PERSISTENT) {
++		const char *name = strrchr(filename, '/') ? strrchr(filename, '/') + 1 : filename;
++		size_t len = strlen(name);
++		if (len > 3 && strcmp(name + len - 3, ".so") == 0) {
++			len -= 3;
++		}
++		zend_string *lc_name = zend_string_init(name, len, 0);
++		zend_str_tolower(ZSTR_VAL(lc_name), len);
++		bool built_in = zend_hash_exists(&module_registry, lc_name);
++		zend_string_release(lc_name);
++		if (built_in) {
++			return SUCCESS;
++		}
++	}
++
+ 	if (type == MODULE_PERSISTENT) {
+ 		extension_dir = zend_ini_string_literal("extension_dir");
+ 	} else {

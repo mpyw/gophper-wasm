@@ -1,0 +1,26 @@
+diff --git a/Zend/zend_call_stack.c b/Zend/zend_call_stack.c
+index e6e90851..678d127b 100644
+--- a/Zend/zend_call_stack.c
++++ b/Zend/zend_call_stack.c
+@@ -865,9 +865,21 @@ static bool zend_call_stack_get_aix(zend_call_stack *stack)
+ }
+ #endif /* defined(_AIX) */
+ 
++#ifdef __wasi__
++/* GOPHPER: the linker lays out the stack, and names both ends of it. */
++extern unsigned char __stack_low;
++extern unsigned char __stack_high;
++#endif
++
+ /** Get the stack information for the calling thread */
+ ZEND_API bool zend_call_stack_get(zend_call_stack *stack)
+ {
++#ifdef __wasi__
++	stack->base = &__stack_high;
++	stack->max_size = (size_t) (&__stack_high - &__stack_low);
++	return true;
++#endif
++
+ 	if (zend_call_stack_get_linux(stack)) {
+ 		return true;
+ 	}
