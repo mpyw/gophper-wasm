@@ -205,6 +205,9 @@ CONFIGURED_LIBS="$(sed -n 's/^EXTRA_LIBS = //p' Makefile)"
 # On Linux, libtool makes this export every function. wasm2go would keep them
 # all, and it refuses two names that differ in an underscore only.
 sed -i.bak 's/ -export-dynamic / /' Makefile
+# ext/ast reads the scanner's and the parser's headers, but its Makefile does
+# not say so: a parallel make may compile it before they are there.
+make "$PWD/Zend/zend_language_scanner_defs.h" "$PWD/Zend/zend_language_parser.h"
 # Link flags are not in make's dependencies, so always link again. It is quick.
 rm -f sapi/cli/php
 make -j"$NPROC" cli \
