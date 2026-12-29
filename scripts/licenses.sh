@@ -52,8 +52,7 @@ for ext in apcu ast ds igbinary msgpack pcov yaml; do
     if [[ -f "$PHP_SRC/ext/$ext/$name" ]]; then copy "$ext" "$PHP_SRC/ext/$ext/$name"; fi
   done
 done
-# What PHP has with a license of its own.
-copy lgpl-2.1 "$PHP_SRC/ext/mbstring/libmbfl/LICENSE"
+# What else PHP has with a license of its own.
 copy lexbor "$PHP_SRC/ext/lexbor/LICENSE"
 copy uriparser "$PHP_SRC/ext/uri/uriparser/COPYING.BSD-3-Clause"
 copy timelib "$PHP_SRC/ext/date/lib/LICENSE.rst"
