@@ -105,7 +105,9 @@ build_openssl() {
   # The CA bundle path inside PHP is /etc/gophper/ssl.
   # Without _GNU_SOURCE: OpenSSL then expects the GNU strerror_r, and
   # wasi-libc (musl) has the POSIX one.
-  CC="$CC" AR="$AR" RANLIB="$RANLIB" CFLAGS="${DEP_CFLAGS/-D_GNU_SOURCE /}" ./Configure linux-generic32 \
+  # It takes MSG_WAITFORONE, which PHP has a constant for, as a sign of
+  # sendmmsg() and recvmmsg().
+  CC="$CC" AR="$AR" RANLIB="$RANLIB" CFLAGS="${DEP_CFLAGS/-D_GNU_SOURCE /} -DNO_RECVMMSG" ./Configure linux-generic32 \
     no-asm no-threads no-shared no-dso no-tests no-docs no-ui-console no-afalgeng no-async \
     no-secure-memory no-apps no-quic -static --prefix="$DEPS" --libdir=lib --openssldir=/etc/gophper/ssl
   make -j"$NPROC" build_libs
