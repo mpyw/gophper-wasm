@@ -550,10 +550,10 @@ build_pecl() {
   done
 }
 
-# compat_link needs libtommath, so it comes before curl.
+# curl comes after libtommath and icu: compat_link needs their headers.
 libs=("$@")
-[[ ${#libs[@]} -gt 0 ]] || libs=(zlib bzip2 zstd xz brotli libxml2 libxslt sqlite openssl libpq libsodium libzip nghttp2 libssh2 libtommath curl
-  libpng libjpeg libwebp freetype libaom libavif icu oniguruma tidy argon2 libyaml openldap libmemcached phpredis pecl)
+[[ ${#libs[@]} -gt 0 ]] || libs=(zlib bzip2 zstd xz brotli libxml2 libxslt sqlite openssl libpq libsodium libzip nghttp2 libssh2 libtommath icu curl
+  libpng libjpeg libwebp freetype libaom libavif oniguruma tidy argon2 libyaml openldap libmemcached phpredis pecl)
 for lib in "${libs[@]}"; do
   ( "build_$lib" )
 done
