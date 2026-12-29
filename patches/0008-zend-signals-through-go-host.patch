@@ -1,8 +1,8 @@
 diff --git a/Zend/zend.c b/Zend/zend.c
-index 3cfc0ffd..e1fb85f2 100644
+index 4598fc63..753f9fa2 100644
 --- a/Zend/zend.c
 +++ b/Zend/zend.c
-@@ -974,7 +974,16 @@ void zend_startup(zend_utility_functions *utility_functions) /* {{{ */
+@@ -977,7 +977,16 @@ void zend_startup(zend_utility_functions *utility_functions) /* {{{ */
  	zend_getenv = utility_functions->getenv_function;
  	zend_resolve_path = utility_functions->resolve_path_function;
  

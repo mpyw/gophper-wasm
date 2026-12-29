@@ -1,5 +1,5 @@
 /* GOPHPER: shadows wasi-libc's sockaddr_un, which lacks sun_path on wasip1.
- * Unix sockets still do not work; this only lets the code compile. */
+ * compat/gophper_net.c makes Unix sockets work, through the host. */
 #ifndef __wasilibc___struct_sockaddr_un_h
 #define __wasilibc___struct_sockaddr_un_h
 

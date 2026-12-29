@@ -7,8 +7,12 @@
 // every recursion through a function that takes a shadow stack frame. PHP
 // frees nested arrays through functions that take none.
 //
-// This finds every cycle of calls among the functions without a frame, and
-// gives one function of each a frame, with a check for the end of the stack.
+// This finds every cycle of calls, and gives one function of each a check for
+// the end of the stack, and a frame if it has none.
+//
+// A fiber's stack is a block amid the heap, which nothing guards. The check
+// is against a global that it adds, the end of the stack in use. The host sets
+// it when it switches stacks. It is 0 for the main stack.
 //
 // Usage: stackguard IN.wasm OUT.wasm
 package main
@@ -25,6 +29,10 @@ import (
 // frameSize is what a guarded function takes from the 8 MiB shadow stack:
 // 262144 levels at most.
 const frameSize = 32
+
+// reserve is what a check leaves of the stack for the calls up to the next
+// one, and for the host's functions that call back.
+const reserve = 64 << 10
 
 func main() {
 	if len(os.Args) != 3 {
@@ -70,6 +78,7 @@ type module struct {
 	imported []uint32 // types of the imported functions
 	funcs    []*function
 	inTable  map[uint32]bool
+	globals  uint32
 }
 
 func guard(wasm []byte) (out []byte, err error) {
@@ -94,7 +103,13 @@ func guard(wasm []byte) (out []byte, err error) {
 	for r := (&reader{b: wasm, i: 8}); r.i < len(wasm); {
 		id := r.byte()
 		body := r.bytes(int(r.u32()))
-		if id == 10 {
+		switch id {
+		case 6:
+			r := &reader{b: body}
+			r.u32()
+			// A mutable i32 that starts as 0.
+			body = slices.Concat(binary.AppendUvarint(nil, uint64(m.globals+1)), body[r.i:], []byte{0x7f, 1, 0x41, 0, 0x0b})
+		case 10:
 			body = m.encodeCode(guarded)
 		}
 		out = append(out, id)
@@ -126,6 +141,8 @@ func (m *module) section(id byte, r *reader) {
 		for range r.u32() {
 			m.funcs = append(m.funcs, &function{typ: r.u32()})
 		}
+	case 6:
+		m.globals = r.u32()
 	case 9:
 		for range r.u32() {
 			if flags := r.u32(); flags != 0 {
@@ -179,8 +196,8 @@ func (f *function) parse(body []byte) {
 	}
 }
 
-// breakCycles returns the functions to guard: without them and the framed
-// ones, no cycle of calls is left.
+// breakCycles returns the functions to guard: without them, no cycle of calls
+// is left.
 //
 // The graph has a node for each function, and after them one for each type.
 // A call_indirect is an edge to its type, which has one to every function of
@@ -190,11 +207,8 @@ func (m *module) breakCycles() map[int]bool {
 	types := len(m.funcs)
 	edges := make([][]int, types+len(m.types))
 	for i, f := range m.funcs {
-		if f.framed {
-			continue
-		}
 		for _, c := range f.calls {
-			if c >= base && !m.funcs[c-base].framed {
+			if c >= base {
 				edges[i] = append(edges[i], int(c-base))
 			}
 		}
@@ -331,7 +345,7 @@ func (m *module) encodeCode(guarded map[int]bool) []byte {
 	for i, f := range m.funcs {
 		code := f.code
 		if guarded[i] {
-			code = f.guardedCode(m.types[f.typ])
+			code = f.guardedCode(m.types[f.typ], m.globals)
 		}
 		out = binary.AppendUvarint(out, uint64(len(f.locals)+len(code)))
 		out = append(out, f.locals...)
@@ -340,18 +354,24 @@ func (m *module) encodeCode(guarded map[int]bool) []byte {
 	return out
 }
 
-// guardedCode wraps the function in a block: a frame is taken before it, and
-// given back after it. Every return becomes a branch to the block's end.
-func (f *function) guardedCode(t funcType) []byte {
+// guardedCode puts the check first. A function without a frame it wraps in a
+// block too: a frame is taken before it, and given back after it. Every return
+// becomes a branch to the block's end.
+func (f *function) guardedCode(t funcType, end uint32) []byte {
+	check := []byte{0x23, 0, 0x23} // global 0 - end < reserve
+	check = binary.AppendUvarint(check, uint64(end))
+	check = append(check, 0x6b, 0x41, reserve&0x7f|0x80, reserve>>7&0x7f|0x80, reserve>>14, // in LEB128
+		0x48,
+		0x04, 0x40, 0x00, 0x0b) // if unreachable end
+	if f.framed {
+		return append(check, f.code...)
+	}
 	if len(t.results) > 1 {
 		panic("a function with several results")
 	}
-	out := []byte{
+	out := append(check,
 		0x23, 0, 0x41, frameSize, 0x6b, 0x24, 0, // global 0 -= frameSize
-		0x23, 0, 0x41, 0, 0x48, // global 0 < 0
-		0x04, 0x40, 0x00, 0x0b, // if unreachable end
-		0x02,
-	}
+		0x02)
 	if len(t.results) == 1 {
 		out = append(out, t.results[0])
 	} else {

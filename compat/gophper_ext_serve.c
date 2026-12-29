@@ -341,7 +341,7 @@ static void stream_op(gophper_reader *r, uint8_t op, zval *res, zval *out)
 	case 'k': {
 		zend_off_t offset = (zend_off_t) gophper_read_u64(r);
 		int whence = (int) gophper_read_u32(r);
-		/* A float, because an int has 32 bits. */
+		/* A float, exact up to 2**53. */
 		ZVAL_DOUBLE(out, php_stream_seek(stream, offset, whence) == 0 ? (double) php_stream_tell(stream) : -1.0);
 		return;
 	}
@@ -412,8 +412,9 @@ void gophper_serve(gophper_reader *r, smart_str *reply)
 	smart_str_free(reply);
 	zend_object *ex = EG(exception);
 	if (zend_is_unwind_exit(ex) || zend_is_graceful_exit(ex)) {
+		bool graceful = zend_is_graceful_exit(ex);
 		zend_clear_exception();
-		gophper_exit_later();
+		gophper_exit_later(graceful);
 		smart_str_appendc(reply, 'E');
 		return;
 	}

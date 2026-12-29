@@ -35,7 +35,8 @@ Signals are numbered as on Linux. A signal set is an i64 with bit `n` for signal
 
 | Function | Signature | Returns |
 | --- | --- | --- |
-| `sig_watch` | `(handled, ignored i64)` | Nothing. The signals with a handler, and the ignored ones. |
+| `sig_watch` | `(handled, ignored i64)` | Nothing. The signals that must stay pending until the guest takes them, and the ignored ones. The first are those with a handler and the blocked ones. |
+| `sig_die` | `(sig i32)` | Nothing. The default action of `sig` ends the guest, which calls `proc_exit` next. |
 | `sig_take` | `()` | The signals the host marked pending, as an i64. They are no longer pending. |
 | `sig_wait` | `(mask i64, timeout_ms i32)` | `1` once a signal in `mask` is pending, `0` on timeout, or `-errno` |
 | `alarm` | `(seconds i32)` | The seconds the previous alarm had left. `0` cancels it. |
@@ -51,7 +52,7 @@ The guest side is `compat/gophper_net.c`. `fd` is the guest fd the socket owns.
 
 | Function | Signature | Returns |
 | --- | --- | --- |
-| `sock_open` | `(fd, kind i32)` | errno |
+| `sock_open` | `(fd, family, type, protocol i32)` | errno |
 | `sock_close` | `(fd i32)` | errno |
 | `sock_connect` | `(fd i32, addr, addr_len u32, nonblock i32)` | errno. `EINPROGRESS` when non-blocking. |
 | `sock_bind` | `(fd i32, addr, addr_len u32)` | errno |
@@ -61,21 +62,52 @@ The guest side is `compat/gophper_net.c`. `fd` is the guest fd the socket owns.
 | `sock_send` | `(fd i32, buf u32, len, flags i32, to, to_len u32)` | count |
 | `sock_shutdown` | `(fd, how i32)` | errno. `how`: 1 read, 2 write, 3 both. |
 | `sock_name` | `(fd, peer i32, out, out_cap, out_len u32)` | errno |
-| `sock_getopt` | `(fd, opt i32, value u32)` | errno |
-| `sock_setopt` | `(fd, opt, value i32)` | errno |
+| `sock_getopt` | `(fd, level, opt i32, value u32, cap i32, len u32)` | errno. Writes the value and its length. |
+| `sock_setopt` | `(fd, level, opt i32, value u32, len i32)` | errno |
 | `sock_poll` | `(fds, events, revents u32, n, timeout_ms i32)` | count. Three arrays of `n` i32. |
 | `sock_available` | `(fd i32)` | count of bytes ready |
-| `sock_pair` | `(a, b i32)` | errno. Makes `a` and `b` a connected pair of Unix stream sockets, as `socketpair(2)` does. Needs a Unix host. |
+| `sock_pair` | `(a, b, type, protocol i32)` | errno. Makes `a` and `b` a connected pair of Unix sockets, as `socketpair(2)` does. Needs a Unix host. |
+| `sock_sendmsg` | `(fd i32, buf u32, len, flags i32, to, to_len, ctl, ctl_len u32)` | count |
+| `sock_recvmsg` | `(fd i32, buf u32, len, flags i32, from, from_cap, from_len, ctl, ctl_cap, ctl_len, out_flags u32)` | count |
+| `sock_adopt` | `(handle, fd i32)` | Gives a received descriptor the number `fd`. A negative `fd` closes it. Returns `family<<8 \| type` for a socket, 0 for anything else, or `-errno`. |
+| `sock_atmark` | `(fd i32)` | 1 at the out-of-band mark, 0, or `-errno` |
+| `net_interfaces` | `(out, out_cap u32)` | The length needed, or `-errno`. 0 without network. Each interface is a line with tabs between index, Linux `IFF_*` flags, MTU, name, hardware address and addresses. An address is `address/prefix`, with spaces between. |
 
 Addresses are text: `1.2.3.4:80`, `[::1]:80`, or a Unix socket path.
+A relative path follows its directory and a NUL byte: `/srv/app`, NUL, `run.sock`. `sock_name` then returns `run.sock`.
 `from_len` and `out_len` point to a u32 the host writes.
 
 | Constant | Values |
 | --- | --- |
-| `kind` | 1 TCP, 2 UDP, 3 Unix stream, 4 Unix datagram |
-| `flags` | 1 peek, 2 do not wait |
-| poll bits | 1 in, 2 out, 4 hang-up, 8 error |
-| `opt` | 1 `SO_ERROR`, 2 `SO_TYPE`, 3 `TCP_NODELAY`, 4 `SO_KEEPALIVE`, 5 `SO_REUSEADDR`, 6 `SO_BROADCAST`, 7 `SO_RCVBUF`, 8 `SO_SNDBUF` |
+| `family` | 1 Unix, 2 IPv4, 10 IPv6 |
+| `type` | 1 stream, 2 datagram, 3 raw, 4 RDM, 5 seqpacket |
+| `flags` | `MSG_*`, such as 1 `MSG_OOB`, 2 `MSG_PEEK`, 0x20 `MSG_TRUNC`, 0x40 `MSG_DONTWAIT`, 0x100 `MSG_WAITALL` |
+| poll bits | 1 in, 2 out, 4 hang-up, 8 error, 16 urgent, 32 in `events` for a file of WASI's |
+| `level` | 1 socket, 0 IP, 6 TCP, 17 UDP, 41 IPv6, 136 UDP-Lite |
+| `opt` | The option's number. One that the host lacks is `ENOPROTOOPT`. |
+
+These numbers are Linux's on every host.
+
+| Value of an option | Layout |
+| --- | --- |
+| Most | i32 |
+| `SO_LINGER` | Two i32 |
+| Timeouts | Two i64: seconds, microseconds |
+| `MCAST_*` | u32 interface, then the group's 4 or 16 bytes, then the source if any |
+| `SO_ATTACH_REUSEPORT_CBPF` | An array of `sock_filter`, 8 bytes each |
+
+`sock_poll` returns `-ENOTSUP` when the host cannot wait for one of the files. The guest then waits through WASI, which no signal ends.
+
+An IPv6 address may have a numeric zone: `[fe80::1%2]:80`.
+An abstract Unix name starts with a NUL byte. An unnamed one is empty.
+
+Control messages have a header of three i32: length, level and type. Each is padded to 4 bytes.
+A descriptor in `SCM_RIGHTS` is two i32:
+
+| Direction | First | Second |
+| --- | --- | --- |
+| Sent | The fd | For a plain file, a duplicate that the guest keeps. Otherwise -1. |
+| Received | A handle for `sock_adopt`, or -1 | That duplicate, or -1 |
 
 A blocking call returns `EINTR` when an interrupt arrives. It returns `EIO` once the run is over.
 
@@ -102,13 +134,17 @@ The guest side is `compat/gophper_proc.c`. It implements `pipe`, `posix_spawn`, 
 | Function | Signature | Returns |
 | --- | --- | --- |
 | `pipe_open` | `(read_fd, write_fd i32)` | errno. Both fds then work like stream sockets, with the `sock_*` functions. |
+| `pty_open` | `(master_fd, slave_fd i32)` | errno. Like `pipe_open`, but the two ends of a pseudo-terminal. `ENOTSUP` where the host has none. |
 | `proc_spawn` | `(path, path_len u32, search i32, argv, argv_len, envp, envp_len, cwd, cwd_len, fds u32, nfds i32, pid u32)` | errno. Writes the child's pid, an i32, to `pid`. |
-| `proc_wait` | `(pid, nohang i32, status u32)` | The pid, `0` when `nohang` and still running, or `-errno`. Writes a wait status, an i32, to `status`. |
-| `proc_kill` | `(pid, sig i32)` | errno. Only the instance's own children can be signaled. |
+| `proc_wait` | `(pid, flags i32, status, usage u32)` | The pid, `0` with flag 1 and still running, or `-errno`. Writes a wait status, an i32, to `status`, and three i64 to `usage`: user time and system time in µs, and the peak memory in KiB. |
+| `proc_kill` | `(pid, sig i32)` | errno. `pid` is as for `kill(2)`. It reaches the instance's own children, and the instances of its [family](#fork). The guest raises its own signal itself. |
+| `proc_fork` | `()` | The PID of the copy or `-errno`. See [Fork](#fork). |
 
 `search` nonzero looks `path` up in the `PATH` of `envp`, as `posix_spawnp` does.
 `argv` and `envp` are strings, each ending with a NUL.
 A wait status and the signal numbers follow Linux, as wasi-libc's `<sys/wait.h>` does.
+`flags` of `proc_wait` is a sum: 1 does not wait, and 2 leaves the child for a later call.
+The usage is 0 for a forked instance, and the peak memory is 0 where the host does not tell it.
 A blocking `proc_wait` returns `EINTR` when an interrupt arrives, and `EIO` once the run is over.
 
 `fds` is an array of `nfds` structs, 24 bytes each. Each one is a fd of the child:
@@ -126,7 +162,58 @@ A blocking `proc_wait` returns `EINTR` when an interrupt arrives, and `EIO` once
 | --- | --- |
 | 1 | The guest's pipe or socket whose fd is `value` |
 | 2 | The instance's stdin, stdout or stderr, for `value` 0, 1 or 2 |
-| 3 | The file at `path`, which the host opens again |
+| 3 | The file open as the guest's fd `value`, with the same position. If the host has no such file, the one at `path`, which it opens again. |
+
+### Fork
+
+`proc_fork` copies the instance: its memory, its globals, and all that the host keeps for it.
+The copy starts in the export `gophper_fork_child`, which returns the exit code.
+The stack has no copy. The guest forks only where PHP needs none of it.
+`-ENOTSUP` means that a fiber is suspended.
+
+An instance and its copies are a family. The copy has a PID that no process of the host has.
+`proc_wait` returns it, and `SIGCHLD` tells of its end.
+
+| `what` | Meaning |
+| --- | --- |
+| 0 | The process ID. The first instance has the host process's. |
+| 1 | The parent's process ID, or 1 once it has ended |
+| 2 | The process group of `pid` |
+| 3 | The session of `pid` |
+| 4 | `setpgid(pid, group)` |
+| 5 | `setsid()` |
+
+### System V IPC
+
+The guest side is `compat/gophper_ipc.c`.
+The host keeps the objects. Flags, commands and limits are Linux's.
+When an instance ends, the host undoes its `SEM_UNDO` operations and detaches its segments.
+
+| Function | Signature | Returns |
+| --- | --- | --- |
+| `shm_get` | `(key i32, size i64, flags i32)` | An id or `-errno` |
+| `shm_attach` | `(id, flags i32, size u32)` | A handle or `-errno`. Writes the size as an i64. |
+| `shm_detach` | `(handle i32)` | errno |
+| `shm_read` | `(handle i32, offset i64, buf, len u32)` | errno. Copies a part of the segment to `buf`. |
+| `shm_write` | `(handle i32, offset i64, buf, len u32)` | errno. Copies `buf` to the segment. |
+| `shm_lock` | `(handle, on i32)` | errno. While it is on, no other instance reads or writes the segment. An instance locks one segment at a time. |
+| `sem_get` | `(key, nsems, flags i32)` | An id or `-errno` |
+| `sem_op` | `(id i32, ops, n u32)` | errno. `ops` are `struct sembuf`, 6 bytes each. |
+| `sem_ctl` | `(id, num, cmd, arg i32)` | A value or `-errno`. `arg` is a value, or the address of a u16 array for `GETALL` and `SETALL`. |
+| `msg_get` | `(key, flags i32)` | An id or `-errno` |
+| `msg_send` | `(id i32, msg, len u32, flags i32)` | errno. `msg` is the type as an i64, then `len` bytes. |
+| `msg_receive` | `(id i32, msg, cap u32, type i64, flags i32)` | The length or `-errno`. Writes `msg` in the same form. |
+| `ipc_stat` | `(kind, id i32, out u32)` | errno. Writes the fields below, each an i64. |
+| `ipc_set` | `(kind, id, uid, gid, mode i32, qbytes i64)` | errno. `qbytes` is for queues only. |
+| `ipc_remove` | `(kind, id i32)` | errno |
+
+| `kind` | Fields after key, uid, gid, cuid, cgid, mode |
+| --- | --- |
+| 1, segment | size, atime, dtime, ctime, cpid, lpid, nattch |
+| 2, semaphores | otime, ctime, nsems |
+| 3, queue | stime, rtime, ctime, cbytes, qnum, qbytes, lspid, lrpid |
+
+A blocking `sem_op`, `msg_send` or `msg_receive` returns `EINTR` when an interrupt arrives, and `EIO` once the run is over.
 
 ### Users, file metadata, locks and the host name
 
@@ -140,7 +227,17 @@ A path function returns `ENOENT` for a path with no host file behind it, and the
 | `user_get` | `(kind, id i32, name, name_len, out u32, cap i32)` | The length of the entry, `-ENOENT`, or more than `cap` to ask for more room |
 | `file_lock` | `(fd i32, path, path_len u32, op i32)` | errno. `flock(2)` on the host file at `path`, for the guest's `fd`. |
 | `file_unlock` | `(fd i32)` | errno. Drops the lock of `fd`, which is being closed. |
+| `file_range_lock` | `(fd i32, path, path_len u32, type i32, start, len i64)` | errno. `fcntl(F_SETLK)` on the host file of `fd`, without waiting. `EAGAIN` if another lock is in the way. |
+| `file_range_test` | `(fd i32, path, path_len u32, type i32, start, len i64, out u32)` | errno. `fcntl(F_GETLK)`. Writes the type, start, length and process of a lock in the way, each an i64. The type is 2 if there is none. |
+| `file_range_close` | `(fd i32)` | 0. `fd` was closed, so the instance loses its record locks on that file. |
 | `host_name` | `(out u32, cap i32)` | The length of the host name, or `-errno` |
+| `create_mode` | `(mode i32)` | Nothing. The permissions of the file or directory that the next `path_open` or `path_create_directory` creates, or -1 for the default. |
+| `umask` | `()` | The umask of the host process |
+| `fiber_new` | `(entry, end, top i32)` | A number for a new stack. Its first switch calls `entry`, a function in the table, with the stack pointer at `top`. The stack ends at `end`. |
+| `fiber_switch` | `(fiber i32)` | Goes on with that stack, and returns once another switches back. 0 is the main one. The host saves the stack pointer, global 0. It sets the last global to the end of the stack in use. |
+| `fiber_free` | `(fiber i32)` | Ends a stack that will not run again |
+| `process_id` | `(what, pid, group i32)` | An ID or `-errno`. `pid` is 0 for the instance itself. See [Fork](#fork). |
+| `load_average` | `(out u32)` | 0 or `-errno`. Writes the load averages of 1, 5 and 15 minutes as three f64. |
 | `path_stat` | `(path, path_len u32, follow i32, out u32)` | errno. Writes the permission bits, the uid and the gid, each a u32. |
 | `path_access` | `(path, path_len u32, mode i32)` | errno. `access(2)` on the host file. |
 | `path_chmod` | `(path, path_len u32, mode i32)` | errno |
@@ -157,6 +254,24 @@ An entry is fields, each ending with a NUL.
 `op` is `LOCK_SH` 1 or `LOCK_EX` 2, with `LOCK_NB` 4, or `LOCK_UN` 8.
 A blocking `file_lock` returns `EINTR` when an interrupt arrives, and `EIO` once the run is over.
 
+The guest side of the `file_range_` functions is `compat/gophper_sqlite.c`.
+`type` is 0 to read, 1 to write and 2 to unlock. A `len` of 0 means up to any end of the file.
+Record locks belong to the instance, whichever `fd` took them, and exclude other instances and other processes.
+A fork's child inherits none.
+`ENOENT` means that no host file is behind `fd`. The guest then takes the lock as granted.
+
+### Terminal
+
+The guest side is `compat/gophper_readline.c`, the line editor of readline and `php -a`.
+
+| Function | Signature | Returns |
+| --- | --- | --- |
+| `tty_mode` | `(fd, raw i32)` | errno. `raw` 1 turns raw mode on, 0 restores the mode from before. `ENOTTY` if `fd` is no terminal. |
+| `tty_size` | `(fd i32, out u32)` | errno. Writes the columns and the rows, each an i32. |
+
+In raw mode, Ctrl-C arrives as a byte. The guest raises the signal itself.
+The host restores the terminal when the run ends.
+
 ### PHP extensions written in Go
 
 The guest side is `compat/gophper_ext*.c`. `patches/0010` registers the extensions after the built-in ones start.
@@ -166,15 +281,15 @@ The guest side is `compat/gophper_ext*.c`. `patches/0010` registers the extensio
 | `ext_defs` | `(out u32, cap i32)` | The length of the definitions, or `0` for none. More than `cap` asks for a retry with that room. |
 | `ext_problem` | `(msg u32, len i32)` | Nothing. A mistake in the definitions that only PHP can see. PHP exits after the last one. |
 | `fn_request` | `(phase i32)` | Nothing. `1`: a request starts. `0`: PHP has let go of every value of the request. |
-| `fn_call` | `(id, depth i32, args u32, len i32)` | The length of the next message. For a request of Go, `-1` minus the length. |
-| `fn_resume` | `(depth i32, reply u32, len i32)` | As `fn_call`. It answers the request. |
+| `fn_call` | `(id, call i32, args u32, len i32)` | The length of the next message. For a request of Go, `-1` minus the length. |
+| `fn_resume` | `(call i32, reply u32, len i32)` | As `fn_call`. It answers the request. |
 | `fn_take` | `(out u32, cap i32)` | The number of bytes copied. It copies the message, once. |
 | `obj_release` | `(handle i64)` | Nothing. No PHP object stands for this Go value any more. |
 | `fn_collect` | `()` | The length of a list for `fn_take`: the values that Go gives back now. |
 
 The host never calls the guest. A Go function that needs PHP makes `fn_call` return with a request instead.
 The guest serves it and calls `fn_resume`, until a message is not a request.
-`depth` counts the calls in progress. A call that starts while the guest serves one is deeper by 1.
+`call` is a number the guest gives each call. Fibers can end calls in any order.
 
 #### Values
 
@@ -185,7 +300,7 @@ A string is a u32 length, the bytes, and a NUL.
 | --- | --- | --- |
 | `N` | null | None |
 | `F`, `T` | false, true | None |
-| `i` | int | An i64. PHP keeps the low 32 bits. |
+| `i` | int | An i64 |
 | `d` | float | An f64 |
 | `s` | string | A string |
 | `a` | array | A u32 count, then a key (`i` or `s`) and a value for each entry. At most 512 deep. |

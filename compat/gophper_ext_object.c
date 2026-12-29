@@ -353,7 +353,6 @@ static void decode_time(gophper_reader *r, zval *out)
 	}
 	zval utc, zone_obj, name;
 	php_date_instantiate(php_date_get_immutable_ce(), &utc);
-	/* A zend_long ends in 2038 here. The parser does not. */
 	char stamp[32];
 	int n = snprintf(stamp, sizeof stamp, "@%lld", (long long) sec);
 	if (!php_date_initialize(Z_PHPDATE_P(&utc), stamp, (size_t) n, NULL, NULL, 0)) {

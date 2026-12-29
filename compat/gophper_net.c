@@ -10,18 +10,21 @@
  *   shutdown are linked with --wrap. Calls on a socket fd go to the host.
  *   Calls on any other fd go to wasi-libc (__real_*).
  * - Addresses cross the boundary as text ("1.2.3.4:80", "[::1]:80" or a
- *   path), and flags as the host's own bits, so the host never depends on
- *   wasi-libc's struct layouts or constants. Errors come back as WASI errno.
- *
- * Unix socket paths are passed to the host unchanged. They work when the
- * guest path equals the host path, as with gophper's mounts.
+ *   path). Families, types, flags and options have Linux's numbers there,
+ *   so the host never depends on wasi-libc's struct layouts or constants.
+ *   Errors come back as WASI errno.
+ * - A file descriptor in a control message (SCM_RIGHTS) needs a number here,
+ *   so the host hands out handles, and sock_adopt gives each a number.
  */
 #include "gophper_compat.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
 #include <limits.h>
+#include <linux/filter.h>
+#include <net/if.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -35,42 +38,51 @@
 #include <sys/ioctl.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
 #define GOPHPER_IMPORT(name) __attribute__((import_module("gophper"), import_name(name)))
 
-/* Socket kinds, flags and poll bits shared with gophper's internal/hostnet. See ABI.md. */
+/* The host's numbers where wasi-libc has others. See ABI.md. */
 enum {
-	GOPHPER_TCP = 1,
-	GOPHPER_UDP = 2,
-	GOPHPER_UNIX = 3,
-	GOPHPER_UNIXGRAM = 4,
+	GOPHPER_AF_UNIX = 1,
+	GOPHPER_AF_INET = 2,
+	GOPHPER_AF_INET6 = 10,
 };
 enum {
-	GOPHPER_MSG_PEEK = 1,
-	GOPHPER_MSG_DONTWAIT = 2,
+	GOPHPER_SOCK_STREAM = 1,
+	GOPHPER_SOCK_DGRAM = 2,
+	GOPHPER_SOCK_RAW = 3,
+	GOPHPER_SOCK_RDM = 4,
+	GOPHPER_SOCK_SEQPACKET = 5,
+};
+enum {
+	GOPHPER_MSG_OOB = 0x1,
+	GOPHPER_MSG_PEEK = 0x2,
+	GOPHPER_MSG_WAITALL = 0x100,
 };
 enum {
 	GOPHPER_POLL_IN = 1,
 	GOPHPER_POLL_OUT = 2,
 	GOPHPER_POLL_HUP = 4,
 	GOPHPER_POLL_ERR = 8,
+	GOPHPER_POLL_PRI = 16,
+	GOPHPER_POLL_FILE = 32, /* the fd is WASI's, not a socket */
 };
 enum {
-	GOPHPER_OPT_ERROR = 1,
-	GOPHPER_OPT_TYPE = 2,
-	GOPHPER_OPT_NODELAY = 3,
-	GOPHPER_OPT_KEEPALIVE = 4,
-	GOPHPER_OPT_REUSEADDR = 5,
-	GOPHPER_OPT_BROADCAST = 6,
-	GOPHPER_OPT_RCVBUF = 7,
-	GOPHPER_OPT_SNDBUF = 8,
+	GOPHPER_SOL_SOCKET = 1,
+	GOPHPER_SO_RCVTIMEO = 20,
+	GOPHPER_SO_SNDTIMEO = 21,
 };
 
+/* Room for the text of an address: a path of 108 bytes, or a relative one
+ * and the working directory. */
+#define GOPHPER_ADDR_MAX 512
+
 /* Return a WASI errno, or 0. The int32_t ones return a count, or -errno. */
-GOPHPER_IMPORT("sock_open") int32_t host_sock_open(int32_t fd, int32_t kind);
+GOPHPER_IMPORT("sock_open") int32_t host_sock_open(int32_t fd, int32_t family, int32_t type, int32_t protocol);
 GOPHPER_IMPORT("sock_close") int32_t host_sock_close(int32_t fd);
 GOPHPER_IMPORT("sock_connect") int32_t host_sock_connect(int32_t fd, const char *addr, int32_t addr_len, int32_t nonblock);
 GOPHPER_IMPORT("sock_bind") int32_t host_sock_bind(int32_t fd, const char *addr, int32_t addr_len);
@@ -80,11 +92,16 @@ GOPHPER_IMPORT("sock_recv") int32_t host_sock_recv(int32_t fd, void *buf, int32_
 GOPHPER_IMPORT("sock_send") int32_t host_sock_send(int32_t fd, const void *buf, int32_t len, int32_t flags, const char *to, int32_t to_len);
 GOPHPER_IMPORT("sock_shutdown") int32_t host_sock_shutdown(int32_t fd, int32_t how);
 GOPHPER_IMPORT("sock_name") int32_t host_sock_name(int32_t fd, int32_t peer, char *out, int32_t out_cap, int32_t *out_len);
-GOPHPER_IMPORT("sock_getopt") int32_t host_sock_getopt(int32_t fd, int32_t opt, int32_t *value);
-GOPHPER_IMPORT("sock_setopt") int32_t host_sock_setopt(int32_t fd, int32_t opt, int32_t value);
+GOPHPER_IMPORT("sock_getopt") int32_t host_sock_getopt(int32_t fd, int32_t level, int32_t opt, void *value, int32_t cap, uint32_t *len);
+GOPHPER_IMPORT("sock_setopt") int32_t host_sock_setopt(int32_t fd, int32_t level, int32_t opt, const void *value, int32_t len);
 GOPHPER_IMPORT("sock_poll") int32_t host_sock_poll(int32_t *fds, int32_t *events, int32_t *revents, int32_t n, int32_t timeout_ms);
 GOPHPER_IMPORT("sock_available") int32_t host_sock_available(int32_t fd);
-GOPHPER_IMPORT("sock_pair") int32_t host_sock_pair(int32_t a, int32_t b);
+GOPHPER_IMPORT("sock_pair") int32_t host_sock_pair(int32_t a, int32_t b, int32_t type, int32_t protocol);
+GOPHPER_IMPORT("sock_sendmsg") int32_t host_sock_sendmsg(int32_t fd, const void *buf, int32_t len, int32_t flags, const char *to, int32_t to_len, const void *ctl, int32_t ctl_len);
+GOPHPER_IMPORT("sock_recvmsg") int32_t host_sock_recvmsg(int32_t fd, void *buf, int32_t len, int32_t flags, char *from, int32_t from_cap, int32_t *from_len, void *ctl, int32_t ctl_cap, int32_t *ctl_len, int32_t *out_flags);
+GOPHPER_IMPORT("sock_adopt") int32_t host_sock_adopt(int32_t handle, int32_t fd);
+GOPHPER_IMPORT("sock_atmark") int32_t host_sock_atmark(int32_t fd);
+GOPHPER_IMPORT("net_interfaces") int32_t host_net_interfaces(char *out, int32_t out_cap);
 GOPHPER_IMPORT("dns_lookup") int32_t host_dns_lookup(const char *name, int32_t name_len, int32_t family, char *out, int32_t out_cap);
 GOPHPER_IMPORT("dns_reverse") int32_t host_dns_reverse(const char *addr, int32_t addr_len, char *out, int32_t out_cap);
 
@@ -110,6 +127,9 @@ bool gophper_fd_close_name(int fd, int *target, bool *last);
 int gophper_fd_fcntl_dupfd(int fd);
 void gophper_fd_forget(int fd);
 void gophper_lock_release(int fd);
+/* compat/gophper_sqlite.c: record locks. */
+int gophper_range_fcntl(int fd, int cmd, struct flock *l);
+void gophper_range_close(int fd);
 /* The fd whose record locks always succeed. See __wrap_fcntl. */
 static int gophper_fcntl_private_fd = -1;
 
@@ -126,7 +146,8 @@ static int gophper_fcntl_private_fd = -1;
 struct gophper_socket {
 	bool used;
 	bool nonblock;
-	/* One end of a pipe(2). The host treats it as a stream socket. */
+	/* One end of a pipe(2), or a file from another process. Only read,
+	 * write, poll and the like work on it, as on Linux. */
 	bool pipe;
 	int family;
 	int type;
@@ -163,6 +184,24 @@ static struct gophper_socket *gophper_socket_add(int fd)
 	return &gophper_sockets[fd];
 }
 
+static int gophper_fail(int err)
+{
+	errno = err;
+	return -1;
+}
+
+/* gophper_socket_only is gophper_socket_get for the calls that take nothing
+ * but sockets. It fails with ENOTSOCK for a pipe or a file. */
+static struct gophper_socket *gophper_socket_only(int fd)
+{
+	struct gophper_socket *s = gophper_socket_get(fd);
+	if (s == NULL || s->pipe) {
+		errno = ENOTSOCK;
+		return NULL;
+	}
+	return s;
+}
+
 /* gophper_socket_kind tells gophper_fd.c and gophper_proc.c what fd is:
  * 0 for neither, 1 for a socket, 2 for a pipe. fd must be resolved. */
 int gophper_socket_kind(int fd)
@@ -190,20 +229,50 @@ static int gophper_socket_reserve(void)
 	return open("/.gophper/socket", O_RDONLY);
 }
 
-static int gophper_fail(int err)
+static int gophper_host_family(int family)
 {
-	errno = err;
+	switch (family) {
+	case AF_UNIX: return GOPHPER_AF_UNIX;
+	case AF_INET: return GOPHPER_AF_INET;
+	case AF_INET6: return GOPHPER_AF_INET6;
+	}
 	return -1;
 }
 
-static int gophper_kind(int family, int type)
+static int gophper_guest_family(int family)
 {
 	switch (family) {
-	case AF_INET:
-	case AF_INET6:
-		return type == SOCK_STREAM ? GOPHPER_TCP : type == SOCK_DGRAM ? GOPHPER_UDP : 0;
-	case AF_UNIX:
-		return type == SOCK_STREAM ? GOPHPER_UNIX : type == SOCK_DGRAM ? GOPHPER_UNIXGRAM : 0;
+	case GOPHPER_AF_UNIX: return AF_UNIX;
+	case GOPHPER_AF_INET: return AF_INET;
+	case GOPHPER_AF_INET6: return AF_INET6;
+	}
+	return AF_UNSPEC;
+}
+
+static const struct {
+	int guest, host;
+} gophper_types[] = {
+	{SOCK_STREAM, GOPHPER_SOCK_STREAM}, {SOCK_DGRAM, GOPHPER_SOCK_DGRAM}, {SOCK_RAW, GOPHPER_SOCK_RAW},
+	{SOCK_RDM, GOPHPER_SOCK_RDM}, {SOCK_SEQPACKET, GOPHPER_SOCK_SEQPACKET},
+};
+#define GOPHPER_TYPES ((int) (sizeof(gophper_types) / sizeof(gophper_types[0])))
+
+static int gophper_host_type(int type)
+{
+	for (int i = 0; i < GOPHPER_TYPES; i++) {
+		if (gophper_types[i].guest == type) {
+			return gophper_types[i].host;
+		}
+	}
+	return -1;
+}
+
+static int gophper_guest_type(int type)
+{
+	for (int i = 0; i < GOPHPER_TYPES; i++) {
+		if (gophper_types[i].host == type) {
+			return gophper_types[i].guest;
+		}
 	}
 	return 0;
 }
@@ -230,6 +299,9 @@ static int gophper_addr_to_text(const struct sockaddr *sa, socklen_t len, char *
 		if (len < sizeof(*in6) || inet_ntop(AF_INET6, &in6->sin6_addr, ip, sizeof(ip)) == NULL) {
 			return gophper_fail(EINVAL);
 		}
+		if (in6->sin6_scope_id != 0) {
+			return snprintf(out, cap, "[%s%%%u]:%u", ip, in6->sin6_scope_id, ntohs(in6->sin6_port));
+		}
 		return snprintf(out, cap, "[%s]:%u", ip, ntohs(in6->sin6_port));
 	}
 	case AF_UNIX: {
@@ -238,17 +310,23 @@ static int gophper_addr_to_text(const struct sockaddr *sa, socklen_t len, char *
 		if (max > sizeof(un->sun_path)) {
 			max = sizeof(un->sun_path);
 		}
+		if (max > 0 && un->sun_path[0] == '\0') {
+			/* An abstract name of Linux: all of it counts, NULs too. A
+			 * path that is empty, as PHP passes it, is one of no length. */
+			memcpy(out, un->sun_path, max);
+			return (int) max;
+		}
 		int plen = (int) strnlen(un->sun_path, max);
 		/* The host maps paths as the mounts do, and knows no working
-		 * directory: chdir() happens here. So a relative path is made
-		 * absolute, as for files. */
+		 * directory: chdir() happens here. So the directory goes before a
+		 * relative path, with a NUL between: the name stays the relative one. */
 		int n;
 		if (plen > 0 && un->sun_path[0] != '/') {
 			char cwd[PATH_MAX];
 			if (getcwd(cwd, sizeof(cwd)) == NULL) {
 				return -1;
 			}
-			n = snprintf(out, cap, "%s/%.*s", strcmp(cwd, "/") == 0 ? "" : cwd, plen, un->sun_path);
+			n = snprintf(out, cap, "%s%c%.*s", cwd, 0, plen, un->sun_path);
 		} else {
 			n = snprintf(out, cap, "%.*s", plen, un->sun_path);
 		}
@@ -263,48 +341,58 @@ static int gophper_addr_to_text(const struct sockaddr *sa, socklen_t len, char *
 	return gophper_fail(EAFNOSUPPORT);
 }
 
-/* Parses "1.2.3.4:80", "[::1]:80" or a path, as the host formats them. */
-static void gophper_text_to_addr(const char *text, int family, struct sockaddr *sa, socklen_t *len)
+/* Parses the n bytes of "1.2.3.4:80", "[::1]:80", "[fe80::1%2]:80" or a path,
+ * as the host formats them. text has room for one more byte. No text is no
+ * address. */
+static void gophper_text_to_addr(char *text, int n, int family, struct sockaddr *sa, socklen_t *len)
 {
 	struct sockaddr_storage ss;
-	socklen_t n = 0;
+	socklen_t size = 0;
 
+	if (sa == NULL || len == NULL) {
+		return;
+	}
 	memset(&ss, 0, sizeof(ss));
+	text[n] = '\0';
 	if (family == AF_UNIX) {
 		struct sockaddr_un *un = (struct sockaddr_un *) &ss;
-		un->sun_family = AF_UNIX;
-		strncpy(un->sun_path, text, sizeof(un->sun_path) - 1);
-		n = offsetof(struct sockaddr_un, sun_path) + strlen(un->sun_path) + 1;
-	} else {
-		char host[INET6_ADDRSTRLEN + 2];
-		const char *colon = strrchr(text, ':');
-		size_t hlen = colon ? (size_t) (colon - text) : strlen(text);
-		unsigned port = colon ? (unsigned) atoi(colon + 1) : 0;
-
-		if (hlen >= sizeof(host)) {
-			hlen = sizeof(host) - 1;
+		if (n > (int) sizeof(un->sun_path)) {
+			n = sizeof(un->sun_path);
 		}
-		memcpy(host, text, hlen);
-		host[hlen] = '\0';
-		if (host[0] == '[') {
+		un->sun_family = AF_UNIX;
+		memcpy(un->sun_path, text, n);
+		size = offsetof(struct sockaddr_un, sun_path) + n;
+		if (n > 0 && text[0] != '\0' && n < (int) sizeof(un->sun_path)) {
+			size++; /* the NUL after a path */
+		}
+	} else if (n > 0) {
+		char *colon = strrchr(text, ':');
+		unsigned port = colon ? (unsigned) atoi(colon + 1) : 0;
+		if (colon) {
+			*colon = '\0';
+		}
+		if (text[0] == '[') {
 			struct sockaddr_in6 *in6 = (struct sockaddr_in6 *) &ss;
-			host[strlen(host) - 1] = '\0';
+			text[strlen(text) - 1] = '\0';
+			char *zone = strchr(text, '%');
+			if (zone) {
+				*zone = '\0';
+				in6->sin6_scope_id = strtoul(zone + 1, NULL, 10);
+			}
 			in6->sin6_family = AF_INET6;
 			in6->sin6_port = htons(port);
-			inet_pton(AF_INET6, host + 1, &in6->sin6_addr);
-			n = sizeof(*in6);
+			inet_pton(AF_INET6, text + 1, &in6->sin6_addr);
+			size = sizeof(*in6);
 		} else {
 			struct sockaddr_in *in = (struct sockaddr_in *) &ss;
 			in->sin_family = AF_INET;
 			in->sin_port = htons(port);
-			inet_pton(AF_INET, host, &in->sin_addr);
-			n = sizeof(*in);
+			inet_pton(AF_INET, text, &in->sin_addr);
+			size = sizeof(*in);
 		}
 	}
-	if (sa != NULL && len != NULL) {
-		memcpy(sa, &ss, n < *len ? n : *len);
-		*len = n;
-	}
+	memcpy(sa, &ss, size < *len ? size : *len);
+	*len = size;
 }
 
 /* socket(2) and friends */
@@ -313,10 +401,13 @@ int socket(int domain, int type, int protocol)
 {
 	bool nonblock = (type & SOCK_NONBLOCK) != 0;
 	int base = type & ~(SOCK_NONBLOCK | SOCK_CLOEXEC);
-	int kind = gophper_kind(domain, base);
+	int family = gophper_host_family(domain), host_type = gophper_host_type(base);
 
-	if (kind == 0) {
-		return gophper_fail(domain == AF_INET || domain == AF_INET6 || domain == AF_UNIX ? EPROTONOSUPPORT : EAFNOSUPPORT);
+	if (family < 0) {
+		return gophper_fail(EAFNOSUPPORT);
+	}
+	if (host_type < 0) {
+		return gophper_fail(EPROTONOSUPPORT);
 	}
 	int fd = gophper_socket_reserve();
 	if (fd < 0) {
@@ -327,7 +418,7 @@ int socket(int domain, int type, int protocol)
 		__real_close(fd);
 		return gophper_fail(ENOMEM);
 	}
-	int err = host_sock_open(fd, kind);
+	int err = host_sock_open(fd, family, host_type, protocol);
 	if (err != 0) {
 		s->used = false;
 		__real_close(fd);
@@ -339,15 +430,14 @@ int socket(int domain, int type, int protocol)
 	return fd;
 }
 
-/* socketpair(2): only AF_UNIX stream sockets, as proc_open's "socket"
- * descriptor uses. */
 int socketpair(int domain, int type, int protocol, int sv[2])
 {
 	int base = type & ~(SOCK_NONBLOCK | SOCK_CLOEXEC);
+	int host_type = gophper_host_type(base);
 	if (domain != AF_UNIX) {
-		return gophper_fail(EAFNOSUPPORT);
+		return gophper_fail(gophper_host_family(domain) < 0 ? EAFNOSUPPORT : EOPNOTSUPP);
 	}
-	if (base != SOCK_STREAM) {
+	if (host_type < 0) {
 		return gophper_fail(EPROTONOSUPPORT);
 	}
 	int fds[2] = {gophper_socket_reserve(), -1};
@@ -368,9 +458,9 @@ int socketpair(int domain, int type, int protocol, int sv[2])
 		}
 		s->nonblock = (type & SOCK_NONBLOCK) != 0;
 		s->family = AF_UNIX;
-		s->type = SOCK_STREAM;
+		s->type = base;
 	}
-	int err = host_sock_pair(fds[0], fds[1]);
+	int err = host_sock_pair(fds[0], fds[1], host_type, protocol);
 	if (err != 0) {
 		close(fds[0]);
 		close(fds[1]);
@@ -384,11 +474,11 @@ int socketpair(int domain, int type, int protocol, int sv[2])
 int connect(int fd, const struct sockaddr *addr, socklen_t len)
 {
 	GOPHPER_RESOLVE(fd);
-	struct gophper_socket *s = gophper_socket_get(fd);
-	char text[160];
+	struct gophper_socket *s = gophper_socket_only(fd);
+	char text[GOPHPER_ADDR_MAX];
 
 	if (s == NULL) {
-		return gophper_fail(ENOTSOCK);
+		return -1;
 	}
 	int n = gophper_addr_to_text(addr, len, text, sizeof(text));
 	if (n < 0) {
@@ -401,10 +491,10 @@ int connect(int fd, const struct sockaddr *addr, socklen_t len)
 int bind(int fd, const struct sockaddr *addr, socklen_t len)
 {
 	GOPHPER_RESOLVE(fd);
-	char text[160];
+	char text[GOPHPER_ADDR_MAX];
 
-	if (gophper_socket_get(fd) == NULL) {
-		return gophper_fail(ENOTSOCK);
+	if (gophper_socket_only(fd) == NULL) {
+		return -1;
 	}
 	int n = gophper_addr_to_text(addr, len, text, sizeof(text));
 	if (n < 0) {
@@ -417,8 +507,8 @@ int bind(int fd, const struct sockaddr *addr, socklen_t len)
 int listen(int fd, int backlog)
 {
 	GOPHPER_RESOLVE(fd);
-	if (gophper_socket_get(fd) == NULL) {
-		return gophper_fail(ENOTSOCK);
+	if (gophper_socket_only(fd) == NULL) {
+		return -1;
 	}
 	int err = host_sock_listen(fd, backlog);
 	return err ? gophper_fail(err) : 0;
@@ -426,7 +516,10 @@ int listen(int fd, int backlog)
 
 static int gophper_accept(int fd, struct sockaddr *addr, socklen_t *len, int flags)
 {
-	struct gophper_socket *s = gophper_socket_get(fd);
+	struct gophper_socket *s = gophper_socket_only(fd);
+	if (s == NULL) {
+		return -1;
+	}
 	int new_fd = gophper_socket_reserve();
 
 	if (new_fd < 0) {
@@ -475,19 +568,18 @@ int __wrap_accept4(int fd, struct sockaddr *__restrict addr, socklen_t *__restri
 static int gophper_name(int fd, int peer, struct sockaddr *addr, socklen_t *len)
 {
 	GOPHPER_RESOLVE(fd);
-	struct gophper_socket *s = gophper_socket_get(fd);
-	char text[160];
+	struct gophper_socket *s = gophper_socket_only(fd);
+	char text[GOPHPER_ADDR_MAX];
 	int32_t n = 0;
 
 	if (s == NULL) {
-		return gophper_fail(ENOTSOCK);
+		return -1;
 	}
 	int err = host_sock_name(fd, peer, text, sizeof(text) - 1, &n);
 	if (err != 0) {
 		return gophper_fail(err);
 	}
-	text[n] = '\0';
-	gophper_text_to_addr(text, s->family, addr, len);
+	gophper_text_to_addr(text, n, s->family, addr, len);
 	return 0;
 }
 
@@ -501,80 +593,159 @@ int getpeername(int fd, struct sockaddr *__restrict addr, socklen_t *__restrict 
 	return gophper_name(fd, 1, addr, len);
 }
 
-static int gophper_option(int level, int name)
+/* gophper_option gives the host's numbers for an option. The others are the
+ * same on both sides. */
+static void gophper_option(int *level, int *name)
 {
-	if (level == SOL_SOCKET) {
-		switch (name) {
-		case SO_ERROR: return GOPHPER_OPT_ERROR;
-		case SO_TYPE: return GOPHPER_OPT_TYPE;
-		case SO_KEEPALIVE: return GOPHPER_OPT_KEEPALIVE;
-		case SO_REUSEADDR: return GOPHPER_OPT_REUSEADDR;
-		case SO_BROADCAST: return GOPHPER_OPT_BROADCAST;
-		case SO_RCVBUF: return GOPHPER_OPT_RCVBUF;
-		case SO_SNDBUF: return GOPHPER_OPT_SNDBUF;
-		}
-	} else if (level == IPPROTO_TCP && name == TCP_NODELAY) {
-		return GOPHPER_OPT_NODELAY;
+	if (*level != SOL_SOCKET) {
+		return;
 	}
-	return 0;
+	*level = GOPHPER_SOL_SOCKET;
+	switch (*name) {
+	case SO_RCVTIMEO: *name = GOPHPER_SO_RCVTIMEO; break;
+	case SO_SNDTIMEO: *name = GOPHPER_SO_SNDTIMEO; break;
+	}
 }
 
 int getsockopt(int fd, int level, int name, void *__restrict value, socklen_t *__restrict len)
 {
 	GOPHPER_RESOLVE(fd);
-	struct gophper_socket *s = gophper_socket_get(fd);
-	int32_t v = 0;
+	struct gophper_socket *s = gophper_socket_only(fd);
 
 	if (s == NULL) {
-		return gophper_fail(ENOTSOCK);
+		return -1;
 	}
-	int opt = gophper_option(level, name);
-	if (opt == GOPHPER_OPT_TYPE) {
-		v = s->type;
-	} else if (opt != 0) {
-		int err = host_sock_getopt(fd, opt, &v);
-		if (err != 0) {
-			return gophper_fail(err);
+	if (value == NULL || len == NULL) {
+		return gophper_fail(EFAULT);
+	}
+	if (level == SOL_SOCKET && (name == SO_TYPE || name == SO_DOMAIN)) {
+		int v = name == SO_TYPE ? s->type : s->family;
+		if (*len > sizeof(v)) {
+			*len = sizeof(v);
 		}
-	} else {
-		return gophper_fail(ENOPROTOOPT);
+		memcpy(value, &v, *len);
+		return 0;
 	}
-	if (value != NULL && len != NULL && *len >= sizeof(int)) {
-		*(int *) value = v;
-		*len = sizeof(int);
+	gophper_option(&level, &name);
+	uint32_t n = 0;
+	int err = host_sock_getopt(fd, level, name, value, *len > INT32_MAX ? INT32_MAX : (int32_t) *len, &n);
+	if (err != 0) {
+		return gophper_fail(err);
 	}
+	*len = n;
 	return 0;
+}
+
+/* Appends the address in ss, without its family and port, to a value for the
+ * host. Returns the new length, or -1. */
+static int gophper_group_addr(char *out, int at, const struct sockaddr_storage *ss, int family)
+{
+	if (ss->ss_family != family) {
+		return gophper_fail(EINVAL);
+	}
+	if (family == AF_INET6) {
+		memcpy(out + at, &((const struct sockaddr_in6 *) ss)->sin6_addr, 16);
+		return at + 16;
+	}
+	memcpy(out + at, &((const struct sockaddr_in *) ss)->sin_addr, 4);
+	return at + 4;
 }
 
 int setsockopt(int fd, int level, int name, const void *value, socklen_t len)
 {
 	GOPHPER_RESOLVE(fd);
-	if (gophper_socket_get(fd) == NULL) {
-		return gophper_fail(ENOTSOCK);
+	if (gophper_socket_only(fd) == NULL) {
+		return -1;
 	}
-	int opt = gophper_option(level, name);
-	if (opt == 0 || opt == GOPHPER_OPT_ERROR || opt == GOPHPER_OPT_TYPE) {
-		/* Timeouts, linger and the rest: accepted and ignored. PHP applies
-		 * its own timeouts through poll(). */
-		return 0;
+	if (value == NULL && len > 0) {
+		return gophper_fail(EFAULT);
 	}
-	int v = value != NULL && len >= sizeof(int) ? *(const int *) value : 0;
-	int err = host_sock_setopt(fd, opt, v);
+	/* The values that hold an address or a pointer are packed for the host. */
+	char group[sizeof(uint32_t) + 2 * 16];
+	if (level == IPPROTO_IP || level == IPPROTO_IPV6) {
+		int family = level == IPPROTO_IP ? AF_INET : AF_INET6;
+		int n = sizeof(uint32_t);
+		switch (name) {
+		case MCAST_JOIN_GROUP:
+		case MCAST_LEAVE_GROUP: {
+			const struct group_req *req = value;
+			if (len < sizeof(*req)) {
+				return gophper_fail(EINVAL);
+			}
+			memcpy(group, &req->gr_interface, sizeof(uint32_t));
+			n = gophper_group_addr(group, n, &req->gr_group, family);
+			break;
+		}
+		case MCAST_JOIN_SOURCE_GROUP:
+		case MCAST_LEAVE_SOURCE_GROUP:
+		case MCAST_BLOCK_SOURCE:
+		case MCAST_UNBLOCK_SOURCE: {
+			const struct group_source_req *req = value;
+			if (len < sizeof(*req)) {
+				return gophper_fail(EINVAL);
+			}
+			memcpy(group, &req->gsr_interface, sizeof(uint32_t));
+			n = gophper_group_addr(group, n, &req->gsr_group, family);
+			if (n > 0) {
+				n = gophper_group_addr(group, n, &req->gsr_source, family);
+			}
+			break;
+		}
+		default:
+			n = 0;
+		}
+		if (n < 0) {
+			return -1;
+		}
+		if (n > 0) {
+			value = group;
+			len = n;
+		}
+	} else if (level == SOL_SOCKET && name == SO_ATTACH_REUSEPORT_CBPF) {
+		const struct sock_fprog *prog = value;
+		if (len != sizeof(*prog)) {
+			return gophper_fail(EINVAL);
+		}
+		len = prog->len * sizeof(*prog->filter);
+		value = prog->filter;
+	}
+	gophper_option(&level, &name);
+	int err = host_sock_setopt(fd, level, name, value, len > INT32_MAX ? INT32_MAX : (int32_t) len);
 	return err ? gophper_fail(err) : 0;
+}
+
+int sockatmark(int fd)
+{
+	GOPHPER_RESOLVE(fd);
+	if (gophper_socket_only(fd) == NULL) {
+		return -1;
+	}
+	int32_t n = host_sock_atmark(fd);
+	return n < 0 ? gophper_fail(-n) : n;
 }
 
 /* Data transfer */
 
+static const struct {
+	int guest, host;
+} gophper_flags[] = {
+	{MSG_OOB, GOPHPER_MSG_OOB}, {MSG_PEEK, GOPHPER_MSG_PEEK}, {MSG_WAITALL, GOPHPER_MSG_WAITALL},
+};
+#define GOPHPER_FLAGS ((int) (sizeof(gophper_flags) / sizeof(gophper_flags[0])))
+
+/* gophper_msg_flags gives the host's bits. The others are the same. */
 static int gophper_msg_flags(const struct gophper_socket *s, int flags)
 {
-	int out = 0;
-	if (flags & MSG_PEEK) {
-		out |= GOPHPER_MSG_PEEK;
+	int out = flags;
+	for (int i = 0; i < GOPHPER_FLAGS; i++) {
+		out &= ~gophper_flags[i].guest;
 	}
-	if ((flags & MSG_DONTWAIT) || s->nonblock) {
-		out |= GOPHPER_MSG_DONTWAIT;
+	for (int i = 0; i < GOPHPER_FLAGS; i++) {
+		if (flags & gophper_flags[i].guest) {
+			out |= gophper_flags[i].host;
+		}
 	}
-	return out;
+	return s->nonblock ? out | MSG_DONTWAIT : out;
 }
 
 static ssize_t gophper_result(int32_t n)
@@ -584,20 +755,23 @@ static ssize_t gophper_result(int32_t n)
 
 static ssize_t gophper_recv(struct gophper_socket *s, int fd, void *buf, size_t len, int flags, struct sockaddr *from, socklen_t *from_len)
 {
-	char text[160];
+	char text[GOPHPER_ADDR_MAX];
 	int32_t text_len = 0;
 	int32_t n = host_sock_recv(fd, buf, len > INT32_MAX ? INT32_MAX : (int32_t) len, gophper_msg_flags(s, flags), text, sizeof(text) - 1, &text_len);
 
 	if (n >= 0 && from != NULL && from_len != NULL) {
-		text[text_len] = '\0';
-		gophper_text_to_addr(text, s->family, from, from_len);
+		if (text_len == 0) {
+			*from_len = 0; /* a stream, or a sender with no name */
+		} else {
+			gophper_text_to_addr(text, text_len, s->family, from, from_len);
+		}
 	}
 	return gophper_result(n);
 }
 
 static ssize_t gophper_send(struct gophper_socket *s, int fd, const void *buf, size_t len, int flags, const struct sockaddr *to, socklen_t to_len)
 {
-	char text[160];
+	char text[GOPHPER_ADDR_MAX];
 	int n = 0;
 
 	if (to != NULL) {
@@ -613,35 +787,89 @@ ssize_t __wrap_recv(int fd, void *buf, size_t len, int flags)
 {
 	GOPHPER_RESOLVE(fd);
 	struct gophper_socket *s = gophper_socket_get(fd);
-	return s ? gophper_recv(s, fd, buf, len, flags, NULL, NULL) : __real_recv(fd, buf, len, flags);
+	if (s == NULL) {
+		return __real_recv(fd, buf, len, flags);
+	}
+	return s->pipe ? gophper_fail(ENOTSOCK) : gophper_recv(s, fd, buf, len, flags, NULL, NULL);
 }
 
 ssize_t __wrap_send(int fd, const void *buf, size_t len, int flags)
 {
 	GOPHPER_RESOLVE(fd);
 	struct gophper_socket *s = gophper_socket_get(fd);
-	return s ? gophper_send(s, fd, buf, len, flags, NULL, 0) : __real_send(fd, buf, len, flags);
+	if (s == NULL) {
+		return __real_send(fd, buf, len, flags);
+	}
+	return s->pipe ? gophper_fail(ENOTSOCK) : gophper_send(s, fd, buf, len, flags, NULL, 0);
 }
 
 ssize_t recvfrom(int fd, void *__restrict buf, size_t len, int flags, struct sockaddr *__restrict from, socklen_t *__restrict from_len)
 {
 	GOPHPER_RESOLVE(fd);
-	struct gophper_socket *s = gophper_socket_get(fd);
-	return s ? gophper_recv(s, fd, buf, len, flags, from, from_len) : gophper_fail(ENOTSOCK);
+	struct gophper_socket *s = gophper_socket_only(fd);
+	return s ? gophper_recv(s, fd, buf, len, flags, from, from_len) : -1;
 }
 
 ssize_t sendto(int fd, const void *buf, size_t len, int flags, const struct sockaddr *to, socklen_t to_len)
 {
 	GOPHPER_RESOLVE(fd);
-	struct gophper_socket *s = gophper_socket_get(fd);
-	return s ? gophper_send(s, fd, buf, len, flags, to, to_len) : gophper_fail(ENOTSOCK);
+	struct gophper_socket *s = gophper_socket_only(fd);
+	return s ? gophper_send(s, fd, buf, len, flags, to, to_len) : -1;
+}
+
+bool gophper_signal_restarts(void); /* gophper_signal.c */
+
+/* The files whose reads never wait, a bit for each fd. gophper_fd_opened
+ * clears it. */
+static uint32_t gophper_regular[32];
+
+void gophper_fd_opened(int fd)
+{
+	if (fd >= 0 && fd < 1024) {
+		gophper_regular[fd / 32] &= ~(1u << (fd % 32));
+	}
+}
+
+/* gophper_wait_input waits for a file of WASI's to have input, where the host
+ * can. WASI's own read would sit out a signal: Ctrl-C during fgets(STDIN) did
+ * nothing. It returns false, with errno set, for an interrupt. */
+static bool gophper_wait_input(int fd)
+{
+	if (fd < 0 || (fd < 1024 && (gophper_regular[fd / 32] & (1u << (fd % 32))))) {
+		return true;
+	}
+	__wasi_fdstat_t st;
+	if (__wasi_fd_fdstat_get(fd, &st) != 0) {
+		return true; /* the read tells */
+	}
+	if (st.fs_filetype == __WASI_FILETYPE_REGULAR_FILE || st.fs_filetype == __WASI_FILETYPE_DIRECTORY) {
+		if (fd < 1024) {
+			gophper_regular[fd / 32] |= 1u << (fd % 32);
+		}
+		return true;
+	}
+	if (st.fs_flags & __WASI_FDFLAGS_NONBLOCK) {
+		return true;
+	}
+	int32_t want = GOPHPER_POLL_IN | GOPHPER_POLL_FILE, got = 0, r;
+	do {
+		r = host_sock_poll(&fd, &want, &got, 1, -1);
+	} while (r == -EINTR && gophper_signal_restarts());
+	if (r < 0 && r != -ENOTSUP) {
+		errno = -r;
+		return false;
+	}
+	return true;
 }
 
 ssize_t __wrap_read(int fd, void *buf, size_t len)
 {
 	GOPHPER_RESOLVE(fd);
 	struct gophper_socket *s = gophper_socket_get(fd);
-	return s ? gophper_recv(s, fd, buf, len, 0, NULL, NULL) : __real_read(fd, buf, len);
+	if (s) {
+		return gophper_recv(s, fd, buf, len, 0, NULL, NULL);
+	}
+	return len == 0 || gophper_wait_input(fd) ? __real_read(fd, buf, len) : -1;
 }
 
 ssize_t __wrap_write(int fd, const void *buf, size_t len)
@@ -651,20 +879,86 @@ ssize_t __wrap_write(int fd, const void *buf, size_t len)
 	return s ? gophper_send(s, fd, buf, len, 0, NULL, 0) : __real_write(fd, buf, len);
 }
 
+/* One buffer in place of several, since a call to the host takes one: a
+ * datagram goes and comes in one call. */
+struct gophper_joined {
+	char *buf;
+	size_t len;
+	bool own;
+};
+
+static bool gophper_join(struct gophper_joined *j, const struct iovec *iov, int iovcnt)
+{
+	*j = (struct gophper_joined){0};
+	if (iovcnt == 1) {
+		j->buf = iov[0].iov_base;
+		j->len = iov[0].iov_len;
+		return true;
+	}
+	for (int i = 0; i < iovcnt; i++) {
+		if (iov[i].iov_len > INT32_MAX - j->len) {
+			errno = EINVAL;
+			return false;
+		}
+		j->len += iov[i].iov_len;
+	}
+	if (j->len == 0) {
+		return true;
+	}
+	j->own = true;
+	j->buf = malloc(j->len);
+	return j->buf != NULL; /* malloc sets ENOMEM */
+}
+
+static void gophper_gather(struct gophper_joined *j, const struct iovec *iov, int iovcnt)
+{
+	size_t at = 0;
+	for (int i = 0; j->own && i < iovcnt; i++) {
+		if (iov[i].iov_len > 0) {
+			memcpy(j->buf + at, iov[i].iov_base, iov[i].iov_len);
+			at += iov[i].iov_len;
+		}
+	}
+}
+
+/* Puts the first n bytes where iov says. n may be more than there is room
+ * for, as MSG_TRUNC reports it. */
+static void gophper_scatter(struct gophper_joined *j, const struct iovec *iov, int iovcnt, ssize_t n)
+{
+	size_t at = 0, end = n < 0 ? 0 : (size_t) n < j->len ? (size_t) n : j->len;
+	for (int i = 0; j->own && i < iovcnt && at < end; i++) {
+		size_t part = iov[i].iov_len < end - at ? iov[i].iov_len : end - at;
+		if (part > 0) {
+			memcpy(iov[i].iov_base, j->buf + at, part);
+			at += part;
+		}
+	}
+}
+
+static void gophper_unjoin(struct gophper_joined *j)
+{
+	if (j->own) {
+		int err = errno;
+		free(j->buf);
+		errno = err;
+	}
+}
+
 ssize_t __wrap_readv(int fd, const struct iovec *iov, int iovcnt)
 {
 	GOPHPER_RESOLVE(fd);
 	struct gophper_socket *s = gophper_socket_get(fd);
 	if (s == NULL) {
-		return __real_readv(fd, iov, iovcnt);
+		return gophper_wait_input(fd) ? __real_readv(fd, iov, iovcnt) : -1;
 	}
-	/* One recv into the first non-empty buffer, which readv(2) allows. */
-	for (int i = 0; i < iovcnt; i++) {
-		if (iov[i].iov_len > 0) {
-			return gophper_recv(s, fd, iov[i].iov_base, iov[i].iov_len, 0, NULL, NULL);
-		}
+	struct gophper_joined j;
+	if (!gophper_join(&j, iov, iovcnt)) {
+		return -1;
 	}
-	return 0;
+	ssize_t n = gophper_recv(s, fd, j.buf, j.len, 0, NULL, NULL);
+	gophper_scatter(&j, iov, iovcnt, n);
+	gophper_unjoin(&j);
+	return n;
 }
 
 ssize_t __wrap_writev(int fd, const struct iovec *iov, int iovcnt)
@@ -674,28 +968,320 @@ ssize_t __wrap_writev(int fd, const struct iovec *iov, int iovcnt)
 	if (s == NULL) {
 		return __real_writev(fd, iov, iovcnt);
 	}
-	ssize_t total = 0;
-	for (int i = 0; i < iovcnt; i++) {
-		if (iov[i].iov_len == 0) {
-			continue;
-		}
-		ssize_t n = gophper_send(s, fd, iov[i].iov_base, iov[i].iov_len, 0, NULL, 0);
-		if (n < 0) {
-			return total > 0 ? total : -1;
-		}
-		total += n;
-		if ((size_t) n < iov[i].iov_len) {
-			break;
+	struct gophper_joined j;
+	if (!gophper_join(&j, iov, iovcnt)) {
+		return -1;
+	}
+	gophper_gather(&j, iov, iovcnt);
+	ssize_t n = gophper_send(s, fd, j.buf, j.len, 0, NULL, 0);
+	gophper_unjoin(&j);
+	return n;
+}
+
+/* Messages with control data. The host takes a struct cmsghdr as wasm32 lays
+ * it out, but the level of a socket option is Linux's, and each descriptor of
+ * SCM_RIGHTS is two numbers:
+ *
+ * - Sent: the fd, and -1 for a socket or a pipe. Anything else may have no
+ *   file on the host. A duplicate of it stays open here, and is the second
+ *   number. If the message comes back to this instance, that duplicate is
+ *   what the receiver gets.
+ * - Received: a handle for sock_adopt or -1, and such a duplicate or -1. */
+
+/* The duplicates in messages not received yet. A message to another process
+ * never comes back, so the oldest ones go once there are too many. */
+static int gophper_kept[256];
+static int gophper_kept_count;
+
+/* Takes fd out of the list, and returns whether it was there. */
+static bool gophper_kept_take(int fd)
+{
+	for (int i = 0; i < gophper_kept_count; i++) {
+		if (gophper_kept[i] == fd) {
+			gophper_kept_count--;
+			memmove(&gophper_kept[i], &gophper_kept[i + 1], (gophper_kept_count - i) * sizeof(int));
+			return true;
 		}
 	}
-	return total;
+	return false;
+}
+
+static void gophper_kept_drop(int fd)
+{
+	if (gophper_kept_take(fd)) {
+		host_sock_close(fd);
+		close(fd);
+	}
+}
+
+/* Returns a duplicate of fd to keep, or -1. */
+static int gophper_keep(int fd)
+{
+	int kept = dup(fd);
+	if (kept < 0) {
+		return -1;
+	}
+	if (gophper_kept_count == (int) (sizeof(gophper_kept) / sizeof(gophper_kept[0]))) {
+		gophper_kept_drop(gophper_kept[0]);
+	}
+	gophper_kept[gophper_kept_count++] = kept;
+	return kept;
+}
+
+/* The control messages for the host. Its descriptors take twice the room. */
+struct gophper_control {
+	char *buf;
+	int len;
+	/* The kept duplicates among them, to drop when the call fails. */
+	int *kept;
+	int nkept;
+};
+
+static void gophper_control_free(struct gophper_control *c, bool failed)
+{
+	int err = errno;
+	for (int i = 0; failed && i < c->nkept; i++) {
+		gophper_kept_drop(c->kept[i]);
+	}
+	free(c->kept);
+	free(c->buf);
+	errno = err;
+}
+
+static bool gophper_control_make(struct gophper_control *c, const struct msghdr *msg)
+{
+	*c = (struct gophper_control){0};
+	if (msg->msg_control == NULL || msg->msg_controllen < sizeof(struct cmsghdr)) {
+		return true;
+	}
+	if (msg->msg_controllen > INT32_MAX / 4) {
+		errno = ENOBUFS;
+		return false;
+	}
+	c->buf = calloc(2, CMSG_ALIGN(msg->msg_controllen));
+	c->kept = calloc(msg->msg_controllen / sizeof(int), sizeof(int));
+	if (c->buf == NULL || c->kept == NULL) {
+		return false;
+	}
+	const char *end = (const char *) msg->msg_control + msg->msg_controllen;
+	for (struct cmsghdr *from = CMSG_FIRSTHDR(msg); from != NULL; from = CMSG_NXTHDR(msg, from)) {
+		if (from->cmsg_len < sizeof(*from) || from->cmsg_len > (size_t) (end - (const char *) from)) {
+			errno = EINVAL;
+			return false;
+		}
+		struct cmsghdr *to = (struct cmsghdr *) (c->buf + c->len);
+		*to = *from;
+		size_t len = from->cmsg_len - sizeof(*from);
+		if (from->cmsg_level == SOL_SOCKET) {
+			to->cmsg_level = GOPHPER_SOL_SOCKET;
+		}
+		if (from->cmsg_level == SOL_SOCKET && from->cmsg_type == SCM_RIGHTS) {
+			int32_t *pair = (int32_t *) CMSG_DATA(to);
+			const int *fds = (const int *) CMSG_DATA(from);
+			for (size_t i = 0; i < len / sizeof(int); i++) {
+				int fd = gophper_fd_resolve(fds[i]);
+				/* F_GETFL fails for a closed one. F_GETFD never does. */
+				if (fd < 0 || __real_fcntl(fd, F_GETFL) < 0) {
+					errno = EBADF;
+					return false;
+				}
+				pair[2 * i] = fd;
+				pair[2 * i + 1] = -1;
+				if (gophper_socket_get(fd) == NULL) {
+					int kept = gophper_keep(fd);
+					if (kept < 0) {
+						return false;
+					}
+					pair[2 * i + 1] = c->kept[c->nkept++] = kept;
+				}
+			}
+			len = len / sizeof(int) * 2 * sizeof(int32_t);
+			to->cmsg_len = sizeof(*to) + len;
+		} else {
+			memcpy(CMSG_DATA(to), CMSG_DATA(from), len);
+		}
+		c->len += CMSG_ALIGN(sizeof(*to) + len);
+	}
+	return true;
+}
+
+ssize_t sendmsg(int fd, const struct msghdr *msg, int flags)
+{
+	GOPHPER_RESOLVE(fd);
+	struct gophper_socket *s = gophper_socket_only(fd);
+	char to[GOPHPER_ADDR_MAX];
+	int to_len = 0;
+
+	if (s == NULL) {
+		return -1;
+	}
+	if (msg->msg_name != NULL && msg->msg_namelen > 0) {
+		to_len = gophper_addr_to_text(msg->msg_name, msg->msg_namelen, to, sizeof(to));
+		if (to_len < 0) {
+			return -1;
+		}
+	}
+	struct gophper_joined j;
+	if (!gophper_join(&j, msg->msg_iov, msg->msg_iovlen)) {
+		return -1;
+	}
+	gophper_gather(&j, msg->msg_iov, msg->msg_iovlen);
+	struct gophper_control c;
+	ssize_t n = -1;
+	if (gophper_control_make(&c, msg)) {
+		/* dup(2) may have moved the table. */
+		s = gophper_socket_get(fd);
+		n = gophper_result(host_sock_sendmsg(fd, j.buf, j.len > INT32_MAX ? INT32_MAX : (int32_t) j.len,
+			gophper_msg_flags(s, flags), to, to_len, c.buf, c.len));
+	}
+	gophper_control_free(&c, n < 0);
+	gophper_unjoin(&j);
+	return n;
+}
+
+/* gophper_adopt returns a fd for a received descriptor, or -1. */
+static int gophper_adopt(int32_t handle, int32_t kept)
+{
+	if (handle < 0) {
+		if (kept >= 0) {
+			gophper_kept_take(kept); /* The host has forgotten it. */
+		}
+		return kept;
+	}
+	int fd = gophper_socket_reserve();
+	struct gophper_socket *s = fd < 0 ? NULL : gophper_socket_add(fd);
+	if (s == NULL) {
+		host_sock_adopt(handle, -1);
+		if (fd >= 0) {
+			__real_close(fd);
+		}
+		return -1;
+	}
+	int32_t r = host_sock_adopt(handle, fd);
+	if (r < 0) {
+		s->used = false;
+		__real_close(fd);
+		return -1;
+	}
+	s->pipe = r == 0;
+	s->family = r == 0 ? AF_UNIX : gophper_guest_family(r >> 8);
+	s->type = r == 0 ? SOCK_STREAM : gophper_guest_type(r & 0xff);
+	return fd;
+}
+
+/* Copies the host's control messages to the caller, as far as they fit.
+ * Returns whether some did not. Descriptors left out are closed, as the
+ * kernel does. */
+static bool gophper_control_take(struct msghdr *msg, char *buf, int len)
+{
+	size_t room = msg->msg_control == NULL ? 0 : msg->msg_controllen, used = 0;
+	struct msghdr all = {.msg_control = buf, .msg_controllen = len};
+	bool cut = false;
+
+	for (struct cmsghdr *from = CMSG_FIRSTHDR(&all); from != NULL; from = CMSG_NXTHDR(&all, from)) {
+		size_t n = from->cmsg_len - sizeof(*from);
+		size_t left = room - used < sizeof(*from) ? 0 : room - used - sizeof(*from);
+		bool header = room - used >= sizeof(*from);
+		struct cmsghdr *to = header ? (struct cmsghdr *) ((char *) msg->msg_control + used) : NULL;
+		if (from->cmsg_level == GOPHPER_SOL_SOCKET) {
+			from->cmsg_level = SOL_SOCKET;
+		}
+		if (from->cmsg_level == SOL_SOCKET && from->cmsg_type == SCM_RIGHTS) {
+			const int32_t *pair = (const int32_t *) CMSG_DATA(from);
+			size_t got = 0;
+			for (size_t i = 0; i < n / (2 * sizeof(int32_t)); i++) {
+				int fd = gophper_adopt(pair[2 * i], pair[2 * i + 1]);
+				if (fd < 0) {
+					cut = true;
+				} else if ((got + 1) * sizeof(int) > left) {
+					close(fd);
+					cut = true;
+				} else {
+					memcpy(CMSG_DATA(to) + got++ * sizeof(int), &fd, sizeof(fd));
+				}
+			}
+			if (got == 0) {
+				continue;
+			}
+			n = got * sizeof(int);
+		} else {
+			if (!header) {
+				cut = true;
+				continue;
+			}
+			if (n > left) {
+				n = left;
+				cut = true;
+			}
+			memcpy(CMSG_DATA(to), CMSG_DATA(from), n);
+		}
+		to->cmsg_len = sizeof(*to) + n;
+		to->cmsg_level = from->cmsg_level;
+		to->cmsg_type = from->cmsg_type;
+		used += CMSG_ALIGN(to->cmsg_len);
+		if (used > room) {
+			used = room;
+		}
+	}
+	msg->msg_controllen = used;
+	return cut;
+}
+
+ssize_t recvmsg(int fd, struct msghdr *msg, int flags)
+{
+	GOPHPER_RESOLVE(fd);
+	struct gophper_socket *s = gophper_socket_only(fd);
+	char from[GOPHPER_ADDR_MAX], *ctl = NULL;
+	int32_t from_len = 0, ctl_len = 0, got = 0;
+	int cap = 0;
+
+	if (s == NULL) {
+		return -1;
+	}
+	if (msg->msg_control != NULL && msg->msg_controllen > 0) {
+		/* Descriptors take twice the room. No host has more than this. */
+		cap = msg->msg_controllen > 32 << 10 ? 64 << 10 : 2 * CMSG_ALIGN(msg->msg_controllen);
+		ctl = malloc(cap);
+		if (ctl == NULL) {
+			return -1;
+		}
+	}
+	struct gophper_joined j;
+	if (!gophper_join(&j, msg->msg_iov, msg->msg_iovlen)) {
+		free(ctl);
+		return -1;
+	}
+	ssize_t n = gophper_result(host_sock_recvmsg(fd, j.buf, j.len > INT32_MAX ? INT32_MAX : (int32_t) j.len,
+		gophper_msg_flags(s, flags), from, sizeof(from) - 1, &from_len, ctl, cap, &ctl_len, &got));
+	if (n >= 0) {
+		gophper_scatter(&j, msg->msg_iov, msg->msg_iovlen, n);
+		if (msg->msg_name == NULL || from_len == 0) {
+			msg->msg_namelen = 0;
+		} else {
+			gophper_text_to_addr(from, from_len, s->family, msg->msg_name, &msg->msg_namelen);
+		}
+		msg->msg_flags = got & ~(GOPHPER_MSG_OOB | GOPHPER_MSG_PEEK | GOPHPER_MSG_WAITALL);
+		if (got & GOPHPER_MSG_OOB) {
+			msg->msg_flags |= MSG_OOB;
+		}
+		if (gophper_control_take(msg, ctl, ctl_len)) {
+			msg->msg_flags |= MSG_CTRUNC;
+		}
+	}
+	gophper_unjoin(&j);
+	free(ctl);
+	return n;
 }
 
 int __wrap_shutdown(int fd, int how)
 {
 	GOPHPER_RESOLVE(fd);
-	if (gophper_socket_get(fd) == NULL) {
+	struct gophper_socket *s = gophper_socket_get(fd);
+	if (s == NULL) {
 		return __real_shutdown(fd, how);
+	}
+	if (s->pipe) {
+		return gophper_fail(ENOTSOCK);
 	}
 	int err = host_sock_shutdown(fd, how == SHUT_RD ? 1 : how == SHUT_WR ? 2 : 3);
 	return err ? gophper_fail(err) : 0;
@@ -721,15 +1307,14 @@ int __wrap_close(int fd)
 		gophper_fcntl_private_fd = -1;
 	}
 	gophper_fd_forget(fd);
-	return __real_close(fd);
+	int r = __real_close(fd);
+	gophper_range_close(fd); /* After the close: see ABI.md. */
+	return r;
 }
 
-/* WASI has no record locks, and wasi-libc fails them. Only opcache's lock
- * file gets locks that always succeed: patches/0011 registers it, since the
- * shared memory it guards never leaves the instance. Any other file may be
- * shared with other instances or processes, such as an SQLite database whose
- * VFS a script picks with ?vfs=unix. A lock that succeeds there without
- * excluding anyone lets two writers corrupt it, so those still fail. */
+/* Record locks go to the host, but for those of opcache's lock file.
+ * patches/0011 registers it: the shared memory it guards never leaves the
+ * instance, so its locks always succeed. F_SETLKW fails for all others. */
 void gophper_fcntl_private_locks(int fd)
 {
 	gophper_fcntl_private_fd = fd;
@@ -758,6 +1343,9 @@ int __wrap_fcntl(int fd, int cmd, ...)
 				return 0;
 			}
 		}
+		if (cmd == F_GETLK || cmd == F_SETLK) {
+			return gophper_range_fcntl(fd, cmd, (struct flock *) (uintptr_t) arg);
+		}
 		return __real_fcntl(fd, cmd, arg);
 	}
 	switch (cmd) {
@@ -772,6 +1360,8 @@ int __wrap_fcntl(int fd, int cmd, ...)
 	}
 	return gophper_fail(EINVAL);
 }
+
+static int gophper_if_ioctl(int request, void *arg);
 
 int __wrap_ioctl(int fd, int request, ...)
 {
@@ -797,6 +1387,13 @@ int __wrap_ioctl(int fd, int request, ...)
 		*(int *) arg = n;
 		return 0;
 	}
+	case SIOCGIFNAME:
+	case SIOCGIFCONF:
+	case SIOCGIFFLAGS:
+	case SIOCGIFADDR:
+	case SIOCGIFMTU:
+	case SIOCGIFINDEX:
+		return gophper_if_ioctl(request, arg);
 	}
 	return gophper_fail(ENOTSUP);
 }
@@ -835,8 +1432,56 @@ int __wrap_poll(struct pollfd *fds, nfds_t nfds, int timeout)
 	return n;
 }
 
+static int32_t gophper_poll_want(short events)
+{
+	return ((events & POLLIN) ? GOPHPER_POLL_IN : 0) | ((events & POLLOUT) ? GOPHPER_POLL_OUT : 0) |
+		((events & POLLPRI) ? GOPHPER_POLL_PRI : 0);
+}
+
+static short gophper_poll_got(int32_t r)
+{
+	return ((r & GOPHPER_POLL_IN) ? POLLIN : 0) | ((r & GOPHPER_POLL_OUT) ? POLLOUT : 0) |
+		((r & GOPHPER_POLL_PRI) ? POLLPRI : 0) | ((r & GOPHPER_POLL_HUP) ? POLLHUP : 0) | ((r & GOPHPER_POLL_ERR) ? POLLERR : 0);
+}
+
+/* gophper_host_poll waits for sockets and files in one call of the host's,
+ * which a signal ends. It returns what poll(2) does, or -2 where the host
+ * cannot wait for one of the files. */
+static int gophper_host_poll(struct pollfd *fds, nfds_t nfds, int timeout)
+{
+	int32_t few[3 * 8], *sfd = nfds <= 8 ? few : malloc(nfds * sizeof(int32_t) * 3);
+	if (sfd == NULL) {
+		return gophper_fail(ENOMEM);
+	}
+	int32_t *want = sfd + nfds, *got = sfd + 2 * nfds;
+	int n = 0;
+	for (nfds_t i = 0; i < nfds; i++) {
+		fds[i].revents = 0;
+		if (fds[i].fd >= 0) {
+			sfd[n] = fds[i].fd;
+			want[n++] = gophper_poll_want(fds[i].events) | (gophper_socket_get(fds[i].fd) ? 0 : GOPHPER_POLL_FILE);
+		}
+	}
+	int r = n > 0 ? host_sock_poll(sfd, want, got, n, timeout) : -ENOTSUP;
+	if (r > 0) {
+		for (nfds_t i = 0, j = 0; i < nfds; i++) {
+			if (fds[i].fd >= 0) {
+				fds[i].revents = gophper_poll_got(got[j++]);
+			}
+		}
+	}
+	if (sfd != few) {
+		free(sfd);
+	}
+	return r == -ENOTSUP ? -2 : r < 0 ? gophper_fail(-r) : r;
+}
+
 static int gophper_poll(struct pollfd *fds, nfds_t nfds, int timeout)
 {
+	int all = gophper_host_poll(fds, nfds, timeout);
+	if (all != -2) {
+		return all;
+	}
 	int nsock = 0;
 	for (nfds_t i = 0; i < nfds; i++) {
 		if (gophper_socket_get(fds[i].fd) != NULL) {
@@ -861,7 +1506,7 @@ static int gophper_poll(struct pollfd *fds, nfds_t nfds, int timeout)
 		fds[i].revents = 0;
 		if (gophper_socket_get(fds[i].fd) != NULL) {
 			sfd[j] = fds[i].fd;
-			sevents[j] = ((fds[i].events & POLLIN) ? GOPHPER_POLL_IN : 0) | ((fds[i].events & POLLOUT) ? GOPHPER_POLL_OUT : 0);
+			sevents[j] = gophper_poll_want(fds[i].events);
 			j++;
 		} else {
 			other[k++] = fds[i];
@@ -902,9 +1547,7 @@ static int gophper_poll(struct pollfd *fds, nfds_t nfds, int timeout)
 	int count = 0;
 	for (nfds_t i = 0, j = 0, k = 0; i < nfds; i++) {
 		if (gophper_socket_get(fds[i].fd) != NULL) {
-			int r = srevents[j++];
-			fds[i].revents = ((r & GOPHPER_POLL_IN) ? POLLIN : 0) | ((r & GOPHPER_POLL_OUT) ? POLLOUT : 0) |
-				((r & GOPHPER_POLL_HUP) ? POLLHUP : 0) | ((r & GOPHPER_POLL_ERR) ? POLLERR : 0);
+			fds[i].revents = gophper_poll_got(srevents[j++]);
 		} else {
 			fds[i].revents = other[k++].revents;
 		}
@@ -919,10 +1562,12 @@ static int gophper_poll(struct pollfd *fds, nfds_t nfds, int timeout)
 
 int __wrap_select(int nfds, fd_set *rfds, fd_set *wfds, fd_set *efds, struct timeval *tv)
 {
+	if (nfds < 0 || (tv && (tv->tv_sec < 0 || tv->tv_usec < 0))) {
+		return gophper_fail(EINVAL);
+	}
 	bool any = false;
 	for (int fd = 0; fd < nfds && !any; fd++) {
-		any = gophper_socket_get(fd) != NULL &&
-			((rfds && FD_ISSET(fd, rfds)) || (wfds && FD_ISSET(fd, wfds)) || (efds && FD_ISSET(fd, efds)));
+		any = (rfds && FD_ISSET(fd, rfds)) || (wfds && FD_ISSET(fd, wfds)) || (efds && FD_ISSET(fd, efds));
 	}
 	if (!any) {
 		return __real_select(nfds, rfds, wfds, efds, tv);
@@ -945,7 +1590,11 @@ int __wrap_select(int nfds, fd_set *rfds, fd_set *wfds, fd_set *efds, struct tim
 		}
 	}
 	/* Rounded up: a timeout under a millisecond must still wait. */
-	int timeout = tv ? (int) (tv->tv_sec * 1000 + (tv->tv_usec + 999) / 1000) : -1;
+	int timeout = -1;
+	if (tv) {
+		long long ms = (long long) tv->tv_sec > INT_MAX / 1000 ? INT_MAX : (long long) tv->tv_sec * 1000 + (tv->tv_usec + 999) / 1000;
+		timeout = ms > INT_MAX ? INT_MAX : (int) ms;
+	}
 	int r = __wrap_poll(fds, n, timeout);
 	if (r < 0) {
 		free(fds);
@@ -966,6 +1615,317 @@ int __wrap_select(int nfds, fd_set *rfds, fd_set *wfds, fd_set *efds, struct tim
 	}
 	free(fds);
 	return count;
+}
+
+/* Network interfaces */
+
+struct gophper_if {
+	unsigned index, flags;
+	int mtu;
+	const char *name;
+	/* "127.0.0.1/8" and the like, with spaces between. */
+	char *addrs;
+};
+
+/* Returns the host's list of interfaces, or NULL with errno set. */
+static char *gophper_if_list(void)
+{
+	int32_t cap = 4096;
+	for (;;) {
+		char *out = malloc(cap + 1);
+		if (out == NULL) {
+			return NULL;
+		}
+		int32_t n = host_net_interfaces(out, cap);
+		if (n >= 0 && n <= cap) {
+			out[n] = '\0';
+			return out;
+		}
+		free(out);
+		if (n < 0) {
+			errno = -n;
+			return NULL;
+		}
+		cap = n;
+	}
+}
+
+/* Reads the next line of the list, and changes it. See ABI.md. */
+static bool gophper_if_next(char **list, struct gophper_if *out)
+{
+	char *line = strsep(list, "\n");
+	if (line == NULL || *line == '\0') {
+		return false;
+	}
+	char *field[6];
+	for (int i = 0; i < 6; i++) {
+		field[i] = strsep(&line, "\t");
+		if (field[i] == NULL) {
+			return false;
+		}
+	}
+	out->index = strtoul(field[0], NULL, 10);
+	out->flags = strtoul(field[1], NULL, 10);
+	out->mtu = atoi(field[2]);
+	out->name = field[3];
+	out->addrs = field[5];
+	return true;
+}
+
+/* Reads the next address and the length of its prefix. */
+static bool gophper_if_addr(char **addrs, struct sockaddr_storage *out, int *prefix)
+{
+	char *text;
+	while ((text = strsep(addrs, " ")) != NULL) {
+		char *slash = strchr(text, '/');
+		if (slash == NULL) {
+			continue;
+		}
+		*slash = '\0';
+		*prefix = atoi(slash + 1);
+		memset(out, 0, sizeof(*out));
+		if (inet_pton(AF_INET, text, &((struct sockaddr_in *) out)->sin_addr) == 1) {
+			out->ss_family = AF_INET;
+			return true;
+		}
+		if (inet_pton(AF_INET6, text, &((struct sockaddr_in6 *) out)->sin6_addr) == 1) {
+			out->ss_family = AF_INET6;
+			return true;
+		}
+	}
+	return false;
+}
+
+unsigned int if_nametoindex(const char *name)
+{
+	char *list = gophper_if_list(), *at = list;
+	struct gophper_if i;
+	unsigned index = 0;
+
+	if (list == NULL) {
+		return 0;
+	}
+	while (index == 0 && gophper_if_next(&at, &i)) {
+		if (strcmp(i.name, name) == 0) {
+			index = i.index;
+		}
+	}
+	free(list);
+	if (index == 0) {
+		errno = ENODEV;
+	}
+	return index;
+}
+
+char *if_indextoname(unsigned int index, char *name)
+{
+	char *list = gophper_if_list(), *at = list;
+	struct gophper_if i;
+	char *found = NULL;
+
+	if (list == NULL) {
+		return NULL;
+	}
+	while (found == NULL && gophper_if_next(&at, &i)) {
+		if (i.index == index) {
+			snprintf(name, IF_NAMESIZE, "%s", i.name);
+			found = name;
+		}
+	}
+	free(list);
+	if (found == NULL) {
+		errno = ENXIO;
+	}
+	return found;
+}
+
+struct if_nameindex *if_nameindex(void)
+{
+	char *list = gophper_if_list(), *at = list;
+	struct gophper_if i;
+	size_t n = 0, room = 0;
+
+	if (list == NULL) {
+		return NULL;
+	}
+	for (const char *p = list; *p; p++) {
+		n += *p == '\n';
+	}
+	room = (n + 1) * sizeof(struct if_nameindex) + strlen(list) + 1;
+	struct if_nameindex *out = calloc(1, room);
+	if (out != NULL) {
+		char *names = (char *) (out + n + 1);
+		for (size_t k = 0; k < n && gophper_if_next(&at, &i); k++) {
+			out[k].if_index = i.index;
+			out[k].if_name = strcpy(names, i.name);
+			names += strlen(names) + 1;
+		}
+	}
+	free(list);
+	return out;
+}
+
+void if_freenameindex(struct if_nameindex *list)
+{
+	free(list);
+}
+
+static void gophper_if_mask(struct sockaddr_storage *mask, int family, int prefix)
+{
+	unsigned char *bytes = family == AF_INET6 ? (unsigned char *) &((struct sockaddr_in6 *) mask)->sin6_addr
+		: (unsigned char *) &((struct sockaddr_in *) mask)->sin_addr;
+	int size = family == AF_INET6 ? 16 : 4;
+
+	memset(mask, 0, sizeof(*mask));
+	mask->ss_family = family;
+	for (int i = 0; i < size && prefix > 0; i++, prefix -= 8) {
+		bytes[i] = prefix >= 8 ? 0xff : 0xff << (8 - prefix);
+	}
+}
+
+struct gophper_ifaddrs {
+	struct ifaddrs ifa; /* first, for freeifaddrs */
+	struct sockaddr_storage addr, mask, broad;
+	char name[];
+};
+
+/* Appends an entry with room for its addresses. */
+static struct gophper_ifaddrs *gophper_ifaddrs_add(struct ifaddrs ***tail, const struct gophper_if *i)
+{
+	struct gophper_ifaddrs *e = calloc(1, sizeof(*e) + strlen(i->name) + 1);
+	if (e == NULL) {
+		return NULL;
+	}
+	e->ifa.ifa_name = strcpy(e->name, i->name);
+	e->ifa.ifa_flags = i->flags;
+	**tail = &e->ifa;
+	*tail = &e->ifa.ifa_next;
+	return e;
+}
+
+/* As on Linux, each interface has an entry of its own before those of its
+ * addresses. It has no address here, since there is no AF_PACKET. */
+int getifaddrs(struct ifaddrs **out)
+{
+	char *list = gophper_if_list(), *at = list;
+	struct ifaddrs *head = NULL, **tail = &head;
+	struct gophper_if i;
+
+	if (list == NULL) {
+		return -1;
+	}
+	while (gophper_if_next(&at, &i)) {
+		struct sockaddr_storage addr;
+		int prefix;
+		struct gophper_ifaddrs *e = gophper_ifaddrs_add(&tail, &i);
+		while (e != NULL && gophper_if_addr(&i.addrs, &addr, &prefix)) {
+			e = gophper_ifaddrs_add(&tail, &i);
+			if (e == NULL) {
+				break;
+			}
+			e->addr = addr;
+			e->ifa.ifa_addr = (struct sockaddr *) &e->addr;
+			gophper_if_mask(&e->mask, addr.ss_family, prefix);
+			e->ifa.ifa_netmask = (struct sockaddr *) &e->mask;
+			if (addr.ss_family == AF_INET && (i.flags & IFF_BROADCAST)) {
+				struct sockaddr_in *broad = (struct sockaddr_in *) &e->broad;
+				broad->sin_family = AF_INET;
+				broad->sin_addr.s_addr = ((struct sockaddr_in *) &addr)->sin_addr.s_addr | ~((struct sockaddr_in *) &e->mask)->sin_addr.s_addr;
+				e->ifa.ifa_broadaddr = (struct sockaddr *) broad;
+			}
+		}
+		if (e == NULL) {
+			free(list);
+			freeifaddrs(head);
+			return gophper_fail(ENOMEM);
+		}
+	}
+	free(list);
+	*out = head;
+	return 0;
+}
+
+void freeifaddrs(struct ifaddrs *ifa)
+{
+	while (ifa != NULL) {
+		struct ifaddrs *next = ifa->ifa_next;
+		free(ifa);
+		ifa = next;
+	}
+}
+
+/* Finds the first IPv4 address of an interface. */
+static bool gophper_if_addr4(struct gophper_if *i, struct sockaddr_storage *addr)
+{
+	int prefix;
+	while (gophper_if_addr(&i->addrs, addr, &prefix)) {
+		if (addr->ss_family == AF_INET) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* The requests of netdevice(7) that ext/sockets makes for IP_MULTICAST_IF. */
+static int gophper_if_ioctl(int request, void *arg)
+{
+	char *list = gophper_if_list(), *at = list;
+	struct ifreq *req = arg;
+	struct ifconf *conf = arg;
+	struct sockaddr_storage addr;
+	struct gophper_if i;
+	int used = 0, err = ENODEV;
+
+	if (list == NULL) {
+		return -1;
+	}
+	while (gophper_if_next(&at, &i)) {
+		if (request == SIOCGIFCONF) {
+			/* Only the interfaces with an IPv4 address, as on Linux. */
+			if (gophper_if_addr4(&i, &addr) && (conf->ifc_buf == NULL || used + (int) sizeof(*req) <= conf->ifc_len)) {
+				if (conf->ifc_buf != NULL) {
+					struct ifreq one = {0};
+					snprintf(one.ifr_name, sizeof(one.ifr_name), "%s", i.name);
+					memcpy(&one.ifr_addr, &addr, sizeof(one.ifr_addr));
+					memcpy(conf->ifc_buf + used, &one, sizeof(one));
+				}
+				used += sizeof(*req);
+			}
+			continue;
+		}
+		if (request == SIOCGIFNAME ? (int) i.index != req->ifr_ifindex : strncmp(i.name, req->ifr_name, IFNAMSIZ - 1) != 0) {
+			continue;
+		}
+		err = 0;
+		switch (request) {
+		case SIOCGIFNAME:
+			snprintf(req->ifr_name, sizeof(req->ifr_name), "%s", i.name);
+			break;
+		case SIOCGIFFLAGS:
+			req->ifr_flags = (short) i.flags;
+			break;
+		case SIOCGIFADDR:
+			if (gophper_if_addr4(&i, &addr)) {
+				memcpy(&req->ifr_addr, &addr, sizeof(req->ifr_addr));
+			} else {
+				err = EADDRNOTAVAIL;
+			}
+			break;
+		case SIOCGIFMTU:
+			req->ifr_mtu = i.mtu;
+			break;
+		case SIOCGIFINDEX:
+			req->ifr_ifindex = (int) i.index;
+			break;
+		}
+		break;
+	}
+	free(list);
+	if (request == SIOCGIFCONF) {
+		conf->ifc_len = used;
+		return 0;
+	}
+	return err ? gophper_fail(err) : 0;
 }
 
 /* DNS */
@@ -1041,6 +2001,41 @@ static struct addrinfo *gophper_addrinfo(int family, const void *addr, int port,
 	return ai;
 }
 
+/* gophper_numeric parses an IP address. An IPv6 one may end with its zone,
+ * a name or a number: "fe80::1%eth0". */
+static int gophper_numeric(const char *text, unsigned char *addr, unsigned *scope)
+{
+	char ip[INET6_ADDRSTRLEN];
+	const char *zone = strchr(text, '%');
+
+	*scope = 0;
+	if (inet_pton(AF_INET, text, addr) == 1) {
+		return AF_INET;
+	}
+	if (zone != NULL) {
+		if ((size_t) (zone - text) >= sizeof(ip)) {
+			return AF_UNSPEC;
+		}
+		memcpy(ip, text, zone - text);
+		ip[zone - text] = '\0';
+		text = ip;
+	}
+	if (inet_pton(AF_INET6, text, addr) != 1) {
+		return AF_UNSPEC;
+	}
+	if (zone != NULL) {
+		char *end;
+		*scope = strtoul(zone + 1, &end, 10);
+		if (end == zone + 1 || *end != '\0') {
+			*scope = if_nametoindex(zone + 1);
+			if (*scope == 0) {
+				return AF_UNSPEC;
+			}
+		}
+	}
+	return AF_INET6;
+}
+
 int getaddrinfo(const char *__restrict node, const char *__restrict service, const struct addrinfo *__restrict hints, struct addrinfo **__restrict res)
 {
 	int family = hints ? hints->ai_family : AF_UNSPEC;
@@ -1052,42 +2047,98 @@ int getaddrinfo(const char *__restrict node, const char *__restrict service, con
 	if (node == NULL && service == NULL) {
 		return EAI_NONAME;
 	}
-	int port = gophper_service_port(service, socktype, flags);
+	if (flags & ~(AI_PASSIVE | AI_CANONNAME | AI_NUMERICHOST | AI_V4MAPPED | AI_ALL | AI_ADDRCONFIG | AI_NUMERICSERV)) {
+		return EAI_BADFLAGS;
+	}
+	if (family != AF_UNSPEC && family != AF_INET && family != AF_INET6) {
+		return EAI_FAMILY;
+	}
+
+	/* The types and protocols that go together, as musl has them. */
+	struct {
+		int type, protocol;
+	} kinds[2];
+	int nkinds = 0;
+	switch (socktype) {
+	case 0:
+		if (protocol != IPPROTO_UDP) {
+			kinds[nkinds].type = SOCK_STREAM;
+			kinds[nkinds++].protocol = IPPROTO_TCP;
+		}
+		if (protocol != IPPROTO_TCP) {
+			kinds[nkinds].type = SOCK_DGRAM;
+			kinds[nkinds++].protocol = IPPROTO_UDP;
+		}
+		break;
+	case SOCK_STREAM:
+	case SOCK_DGRAM: {
+		int own = socktype == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP;
+		if (protocol != 0 && protocol != own) {
+			return EAI_SERVICE;
+		}
+		kinds[nkinds].type = socktype;
+		kinds[nkinds++].protocol = own;
+		break;
+	}
+	default:
+		if (service != NULL) {
+			return EAI_SERVICE;
+		}
+		kinds[nkinds].type = socktype;
+		kinds[nkinds++].protocol = protocol;
+	}
+	int port = gophper_service_port(service, kinds[0].type, flags);
 	if (port < 0) {
 		return EAI_SERVICE;
 	}
 
 	unsigned char buf[16];
+	unsigned scope = 0;
 	char *list = NULL;
+	/* IPv4 addresses for a caller that wants them inside IPv6 ones. */
+	bool mapped = family == AF_INET6 && (flags & AI_V4MAPPED);
+	const char *canon = node;
 	if (node == NULL) {
 		/* The wildcard address for a server, loopback for a client. */
-		node = (flags & AI_PASSIVE) ? (family == AF_INET6 ? "::" : "0.0.0.0") : (family == AF_INET6 ? "::1" : "127.0.0.1");
-	}
-	if (inet_pton(AF_INET, node, buf) == 1 || inet_pton(AF_INET6, node, buf) == 1) {
+		list = strdup((flags & AI_PASSIVE) ? "0.0.0.0\n::" : "127.0.0.1\n::1");
+		mapped = false;
+	} else if ((gophper_numeric(node, buf, &scope)) != AF_UNSPEC) {
 		list = strdup(node);
 	} else if (flags & AI_NUMERICHOST) {
 		return EAI_NONAME;
 	} else {
 		int err = 0;
-		list = gophper_lookup(node, family, &err);
+		list = gophper_lookup(node, mapped ? AF_UNSPEC : family, &err);
 		if (list == NULL) {
 			return err;
 		}
 	}
+	if (list == NULL) {
+		return EAI_MEMORY;
+	}
+	if (mapped && !(flags & AI_ALL) && strchr(list, ':') != NULL) {
+		mapped = false; /* There are real ones. */
+	}
 
 	for (char *line = strtok(list, "\n"); line != NULL; line = strtok(NULL, "\n")) {
-		int af = strchr(line, ':') ? AF_INET6 : AF_INET;
-		if ((family != AF_UNSPEC && family != af) || inet_pton(af, line, buf) != 1) {
+		int af = gophper_numeric(line, buf, &scope);
+		if (af == AF_INET && mapped) {
+			memcpy(buf + 12, buf, 4);
+			memcpy(buf, "\0\0\0\0\0\0\0\0\0\0\377\377", 12);
+			af = AF_INET6;
+		}
+		if (af == AF_UNSPEC || (family != AF_UNSPEC && family != af)) {
 			continue;
 		}
-		int types[2] = {socktype ? socktype : SOCK_STREAM, socktype ? 0 : SOCK_DGRAM};
-		for (int t = 0; t < 2 && types[t]; t++) {
-			int proto = protocol ? protocol : types[t] == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP;
-			struct addrinfo *ai = gophper_addrinfo(af, buf, port, types[t], proto);
+		for (int k = 0; k < nkinds; k++) {
+			struct addrinfo *ai = gophper_addrinfo(af, buf, port, kinds[k].type, kinds[k].protocol);
 			if (ai == NULL) {
 				free(list);
 				freeaddrinfo(head);
 				return EAI_MEMORY;
+			}
+			if (af == AF_INET6) {
+				((struct sockaddr_in6 *) ai->ai_addr)->sin6_scope_id = scope;
 			}
 			*tail = ai;
 			tail = &ai->ai_next;
@@ -1097,8 +2148,8 @@ int getaddrinfo(const char *__restrict node, const char *__restrict service, con
 	if (head == NULL) {
 		return EAI_NONAME;
 	}
-	if ((flags & AI_CANONNAME) && head != NULL) {
-		head->ai_canonname = strdup(node);
+	if ((flags & AI_CANONNAME) && canon != NULL) {
+		head->ai_canonname = strdup(canon);
 	}
 	*res = head;
 	return 0;
@@ -1117,6 +2168,7 @@ void freeaddrinfo(struct addrinfo *ai)
 int getnameinfo(const struct sockaddr *__restrict sa, socklen_t salen, char *__restrict host, socklen_t hostlen, char *__restrict serv, socklen_t servlen, int flags)
 {
 	char ip[INET6_ADDRSTRLEN];
+	unsigned scope = 0;
 	int port;
 
 	if (sa->sa_family == AF_INET) {
@@ -1127,6 +2179,7 @@ int getnameinfo(const struct sockaddr *__restrict sa, socklen_t salen, char *__r
 		const struct sockaddr_in6 *in6 = (const struct sockaddr_in6 *) sa;
 		inet_ntop(AF_INET6, &in6->sin6_addr, ip, sizeof(ip));
 		port = ntohs(in6->sin6_port);
+		scope = in6->sin6_scope_id;
 	} else {
 		return EAI_FAMILY;
 	}
@@ -1137,7 +2190,14 @@ int getnameinfo(const struct sockaddr *__restrict sa, socklen_t salen, char *__r
 		} else if (flags & NI_NAMEREQD) {
 			return EAI_NONAME;
 		} else {
-			snprintf(host, hostlen, "%s", ip);
+			char name[IF_NAMESIZE];
+			if (scope == 0) {
+				snprintf(host, hostlen, "%s", ip);
+			} else if ((flags & NI_NUMERICSCOPE) || if_indextoname(scope, name) == NULL) {
+				snprintf(host, hostlen, "%s%%%u", ip, scope);
+			} else {
+				snprintf(host, hostlen, "%s%%%s", ip, name);
+			}
 		}
 	}
 	if (serv != NULL && servlen > 0) {
@@ -1149,6 +2209,7 @@ int getnameinfo(const struct sockaddr *__restrict sa, socklen_t salen, char *__r
 const char *gai_strerror(int code)
 {
 	switch (code) {
+	case EAI_BADFLAGS: return "Bad value for ai_flags";
 	case EAI_NONAME: return "Name or service not known";
 	case EAI_AGAIN: return "Temporary failure in name resolution";
 	case EAI_FAIL: return "Non-recoverable failure in name resolution";
@@ -1322,4 +2383,23 @@ struct protoent *getprotobynumber(int number)
 		}
 	}
 	return NULL;
+}
+
+/* As glibc and macOS write an IPv4 address in the last 4 bytes of an IPv6
+ * one: ::1.2.3.4. musl does so only after ::ffff:. */
+const char *__real_inet_ntop(int af, const void *restrict src, char *restrict dst, socklen_t size);
+const char *__wrap_inet_ntop(int af, const void *restrict src, char *restrict dst, socklen_t size)
+{
+	static const unsigned char zero[12];
+	const unsigned char *a = src;
+	if (af != AF_INET6 || memcmp(a, zero, sizeof(zero)) != 0 || (a[12] == 0 && a[13] == 0)) {
+		return __real_inet_ntop(af, src, dst, size);
+	}
+	char out[INET6_ADDRSTRLEN];
+	int n = snprintf(out, sizeof(out), "::%d.%d.%d.%d", a[12], a[13], a[14], a[15]);
+	if ((socklen_t) n >= size) {
+		errno = ENOSPC;
+		return NULL;
+	}
+	return memcpy(dst, out, (size_t) n + 1);
 }

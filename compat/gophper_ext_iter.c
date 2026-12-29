@@ -297,7 +297,7 @@ static int stream_seek(php_stream *stream, zend_off_t offset, int whence, zend_o
 	if (!stream_call(stream, GOPHPER_CALL_SEEK, &s, &out) || Z_TYPE(out) != IS_DOUBLE) {
 		return -1;
 	}
-	/* A float, because an int has 32 bits. */
+	/* A float, exact up to 2**53. */
 	*newoffset = (zend_off_t) Z_DVAL(out);
 	stream->eof = 0;
 	return 0;

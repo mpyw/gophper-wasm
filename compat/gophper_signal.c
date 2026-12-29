@@ -35,6 +35,7 @@
 GOPHPER_IMPORT("sig_watch") void host_sig_watch(int64_t handled, int64_t ignored);
 GOPHPER_IMPORT("sig_take") int64_t host_sig_take(void);
 GOPHPER_IMPORT("sig_wait") int32_t host_sig_wait(int64_t mask, int32_t timeout_ms);
+GOPHPER_IMPORT("sig_die") void host_sig_die(int32_t sig);
 GOPHPER_IMPORT("alarm") int32_t host_alarm(int32_t seconds);
 
 /* Signals 1 to 63 fit in one 64-bit set: bit n is signal n. */
@@ -87,6 +88,9 @@ static void gophper_sig_tell_host(void)
 			handled |= gophper_bit(sig);
 		}
 	}
+	/* A blocked signal stays pending, whatever its action is. The host would
+	 * drop SIGCHLD without a handler, and sigwaitinfo() would miss it. */
+	handled |= gophper_blocked & ~ignored;
 	host_sig_watch((int64_t) handled, (int64_t) ignored);
 }
 
@@ -97,6 +101,21 @@ static bool gophper_default_ignores(int sig)
 }
 
 static void gophper_deliver_pending(void);
+void gophper_sigchld_info(siginfo_t *info); /* gophper_proc.c */
+
+/* gophper_info describes a signal. The host tells its number only, so a sender
+ * is this process, but for SIGCHLD, where the ended child is there to see. */
+static siginfo_t gophper_info(int sig)
+{
+	siginfo_t info = {.si_signo = sig, .si_code = SI_USER, .si_pid = getpid(), .si_uid = getuid()};
+	if (sig == SIGCHLD) {
+		gophper_sigchld_info(&info);
+	}
+	return info;
+}
+
+/* gophper_cut_short tells that a handler without SA_RESTART has run. */
+static bool gophper_cut_short;
 
 static void gophper_deliver(int sig)
 {
@@ -106,17 +125,21 @@ static void gophper_deliver(int sig)
 		return;
 	}
 	if (h == SIG_DFL) {
-		/* Terminated by the signal, as a shell reports it. */
+		/* Terminated by the signal. The host learns that it was no exit(). */
+		host_sig_die(sig);
 		__wasi_proc_exit(128 + sig);
 	}
 
+	if (!(a->sa_flags & SA_RESTART)) {
+		gophper_cut_short = true;
+	}
 	uint64_t saved = gophper_blocked;
 	gophper_blocked |= gophper_from_set(&a->sa_mask);
 	if (!(a->sa_flags & SA_NODEFER)) {
 		gophper_blocked |= gophper_bit(sig);
 	}
 	if (a->sa_flags & SA_SIGINFO) {
-		siginfo_t info = {.si_signo = sig, .si_code = SI_USER, .si_pid = getpid(), .si_uid = getuid()};
+		siginfo_t info = gophper_info(sig);
 		void (*action)(int, siginfo_t *, void *) = a->sa_sigaction;
 		if (a->sa_flags & SA_RESETHAND) {
 			a->sa_handler = SIG_DFL;
@@ -154,6 +177,21 @@ static void gophper_signal_poll(void)
 		gophper_pending |= taken;
 		gophper_deliver_pending();
 	}
+}
+
+/* gophper_signal_restarts delivers the signals that ended a blocking call of
+ * the host's with EINTR. It returns whether the call goes on: SA_RESTART asks
+ * for it. An interrupt that is no signal, such as a timeout, is for the VM. */
+bool gophper_signal_restarts(void)
+{
+	uint64_t taken = (uint64_t) host_sig_take();
+	if (taken == 0) {
+		return false;
+	}
+	gophper_cut_short = false;
+	gophper_pending |= taken;
+	gophper_deliver_pending();
+	return !gophper_cut_short;
 }
 
 /* zend_interrupt_function, installed by patches/0008. The host interrupts
@@ -217,6 +255,14 @@ int sigaction(int sig, const struct sigaction *__restrict act, struct sigaction 
 	return 0;
 }
 
+/* PHP ignores SIGPIPE with it. The one of wasi-emulated-signal would tell
+ * neither sigaction() nor the host. */
+void (*__wrap_signal(int sig, void (*handler)(int)))(int)
+{
+	struct sigaction act = {.sa_handler = handler, .sa_flags = SA_RESTART}, old;
+	return sigaction(sig, &act, &old) == 0 ? old.sa_handler : SIG_ERR;
+}
+
 int sigemptyset(sigset_t *set) { memset(set, 0, sizeof(*set)); return 0; }
 int sigfillset(sigset_t *set) { memset(set, 0xff, sizeof(*set)); return 0; }
 
@@ -270,6 +316,7 @@ int sigprocmask(int how, const sigset_t *__restrict set, sigset_t *__restrict os
 			errno = EINVAL;
 			return -1;
 		}
+		gophper_sig_tell_host();
 		gophper_signal_poll();
 		gophper_deliver_pending();
 	}
@@ -337,7 +384,7 @@ int sigwaitinfo(const sigset_t *__restrict set, siginfo_t *__restrict info)
 {
 	int r = gophper_sigwait(set, -1);
 	if (r > 0 && info) {
-		*info = (siginfo_t){.si_signo = r, .si_code = SI_USER};
+		*info = gophper_info(r);
 	}
 	return r;
 }
@@ -351,7 +398,7 @@ int sigtimedwait(const sigset_t *__restrict set, siginfo_t *__restrict info, con
 	}
 	int r = gophper_sigwait(set, ms);
 	if (r > 0 && info) {
-		*info = (siginfo_t){.si_signo = r, .si_code = SI_USER};
+		*info = gophper_info(r);
 	}
 	return r;
 }

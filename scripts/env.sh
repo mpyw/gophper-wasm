@@ -19,16 +19,43 @@ LIBJPEG_TURBO_VERSION="3.2.0"
 ICU_VERSION="78.3"
 BZIP2_VERSION="1.0.8"
 PHPREDIS_VERSION="6.3.0"
+NGHTTP2_VERSION="1.72.0"
+BROTLI_VERSION="1.2.1"
+ZSTD_VERSION="1.6.0"
+XZ_VERSION="5.8.5"
+ARGON2_VERSION="20190702"
+LIBWEBP_VERSION="1.6.0"
+FREETYPE_VERSION="2.15.0"
+LIBAOM_VERSION="3.15.3"
+LIBAVIF_VERSION="1.4.2"
+ONIGURUMA_VERSION="6.9.10"
+LIBXSLT_VERSION="1.1.45"
+TIDY_VERSION="5.8.0"
+LIBSSH2_VERSION="1.11.1"
+LIBTOMMATH_VERSION="1.3.0"
+LIBYAML_VERSION="0.2.4"
+# Extensions from PECL, built in like PHP's own: name, repository and tag,
+# or a commit where no release builds with this PHP.
+PECL=(
+  "apcu krakjoe/apcu v5.2.0"
+  "ast nikic/php-ast v1.1.4"
+  "ds php-ds/ext-ds v2.0.0"
+  "igbinary igbinary/igbinary 3.2.16"
+  "msgpack msgpack/msgpack-php v3.0.1"
+  "pcov krakjoe/pcov 3795c08561d69ca7f55f693492de59a65a6a182d"
+  "yaml php/pecl-file_formats-yaml 2.3.0"
+)
 # Translates the binary to Go, on the Go version it supports. See
 # scripts/translate.sh.
 WASM2GO_VERSION="v0.9.1"
 WASM2GO_TOOLCHAIN="go1.26.8"
 
 # The compat/ sources, and the calls they take over with --wrap.
-COMPAT_SOURCES=(gophper_compat gophper_net gophper_dl gophper_fd gophper_proc gophper_sys gophper_dns gophper_signal)
+COMPAT_SOURCES=(gophper_compat gophper_net gophper_dl gophper_fd gophper_proc gophper_sys gophper_dns gophper_signal gophper_fiber gophper_ipc gophper_gmp gophper_locale gophper_gettext gophper_readline gophper_sqlite)
 COMPAT_WRAPS=(read write readv writev recv send close poll select fcntl ioctl accept accept4 shutdown
   fstat lseek ftruncate fsync fdatasync futimens isatty fstatvfs fdopendir dup dup2 dup3
-  open pipe pipe2 uname gethostname stat lstat access chmod fchmod raise mmap)
+  open pipe pipe2 uname gethostname stat lstat access chmod fchmod raise signal mmap mkdir inet_ntop
+  setlocale localeconv nl_langinfo __nl_langinfo_l strcoll sysconf)
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Work directories, all ignored by Git.

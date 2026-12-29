@@ -4,6 +4,7 @@
 
 #include <dlfcn.h>
 #include <stddef.h>
+#include <string.h>
 
 void *dlopen(const char *path, int mode)
 {
@@ -12,10 +13,15 @@ void *dlopen(const char *path, int mode)
 	return NULL;
 }
 
+/* ext/readline asks for this function by its name, for php -a. */
+void *php_cli_get_shell_callbacks(void);
+
 void *dlsym(void *restrict handle, const char *restrict name)
 {
 	(void) handle;
-	(void) name;
+	if (strcmp(name, "php_cli_get_shell_callbacks") == 0) {
+		return (void *) php_cli_get_shell_callbacks;
+	}
 	return NULL;
 }
 

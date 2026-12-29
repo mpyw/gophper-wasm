@@ -57,11 +57,27 @@ build_libxml2() {
 }
 
 build_sqlite() {
-  done_stamp sqlite "$SQLITE_VERSION" && return
+  # The header changes what is built, so it is a part of the version.
+  local stamp
+  stamp="$SQLITE_VERSION-$(shasum "$COMPAT/gophper_sqlite.h" | cut -c1-12)"
+  done_stamp sqlite "$stamp" && return
   fetch "https://www.sqlite.org/$SQLITE_YEAR/sqlite-autoconf-$SQLITE_VERSION.tar.gz" "sqlite-autoconf-$SQLITE_VERSION"
-  # The amalgamation needs no configure. SQLite knows WASI (SQLITE_WASI):
-  # dotfile locking, no WAL, no loadable extensions, no threads.
-  $CC $DEP_CFLAGS -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE -DSQLITE_ENABLE_COLUMN_METADATA \
+  # The amalgamation needs no configure.
+  # compat/gophper_sqlite.c shares memory at SQLite's barriers. SQLite has
+  # none in a build without threads, and reads the first copy of the header
+  # before its own.
+  perl -0pi -e '
+    $n = s/  UNUSED_PARAMETER\(fd\);\n  sqlite3MemoryBarrier\(\);         \/\* compiler-defined memory barrier \*\/\n/  gophper_shm_barrier(((unixFile*)fd)->pShm->pShmNode->hShm);\n/g;
+    $m = s/  aHdr = walIndexHdr\(pWal\);\n  memcpy\(&h1, /  walShmBarrier(pWal);\n$&/g;
+    die "sqlite3.c: barriers not found\n" unless $n == 1 && $m == 1;' sqlite3.c
+  # Its normal VFS, with POSIX locks and WAL: see compat/gophper_sqlite.h. It
+  # hides that this is WASI, which would have set the first two. Mapping the
+  # database itself is left out: here that would be a copy.
+  $CC $DEP_CFLAGS -include "$COMPAT/gophper_sqlite.h" \
+    -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_MAX_MMAP_SIZE=0 \
+    -DHAVE_FDATASYNC=1 -DHAVE_PREAD=1 -DHAVE_PWRITE=1 \
+    -DHAVE_GMTIME_R=1 -DHAVE_LOCALTIME_R=1 -DHAVE_ISNAN=1 -DHAVE_STRCHRNUL=1 \
+    -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE -DSQLITE_ENABLE_COLUMN_METADATA \
     -DSQLITE_ENABLE_MATH_FUNCTIONS -DSQLITE_ENABLE_DBSTAT_VTAB -c sqlite3.c -o sqlite3.o
   "$AR" rcs "$DEPS/lib/libsqlite3.a" sqlite3.o
   cp sqlite3.h sqlite3ext.h "$DEPS/include/"
@@ -78,7 +94,7 @@ Version: $version
 Libs: -L\${libdir} -lsqlite3
 Cflags: -I\${includedir}
 PC
-  mark_done sqlite "$SQLITE_VERSION"
+  mark_done sqlite "$stamp"
 }
 
 build_openssl() {
@@ -119,10 +135,10 @@ build_libpq() {
     src/include/postgres_ext.h "$DEPS/include/"
   mkdir -p "$DEPS/include/libpq"
   cp src/include/libpq/libpq-fs.h "$DEPS/include/libpq/"
-  # libpq.a needs these two from the same build, and OpenSSL. PHP's configure
-  # reads Libs without --static, so they go there.
+  # libpq.a needs these two from the same build, and OpenSSL. Its own list
+  # has two that a server is built with.
   cp src/common/libpgcommon_shlib.a src/port/libpgport_shlib.a "$DEPS/lib/"
-  sed -E 's|^Libs: (.*)$|Libs: \1 -lpgcommon_shlib -lpgport_shlib -lssl -lcrypto|' "$DEPS/lib/pkgconfig/libpq.pc" > "$DEPS/lib/pkgconfig/libpq.pc.new"
+  sed -E '/^Libs.private:/d; s|^Libs: (.*)$|Libs: \1 -lpgcommon_shlib -lpgport_shlib -lssl -lcrypto|' "$DEPS/lib/pkgconfig/libpq.pc" > "$DEPS/lib/pkgconfig/libpq.pc.new"
   mv "$DEPS/lib/pkgconfig/libpq.pc.new" "$DEPS/lib/pkgconfig/libpq.pc"
   mark_done libpq "$POSTGRES_VERSION"
 }
@@ -144,7 +160,7 @@ build_libzip() {
   cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$WASI_SDK/share/cmake/wasi-sdk-p1.cmake" -DWASI_SDK_PREFIX="$WASI_SDK" \
     -DCMAKE_C_FLAGS="$DEP_CFLAGS -DNDEBUG" -DCMAKE_INSTALL_PREFIX="$DEPS" -DCMAKE_PREFIX_PATH="$DEPS" \
     -DBUILD_SHARED_LIBS=OFF -DBUILD_TOOLS=OFF -DBUILD_REGRESS=OFF -DBUILD_OSSFUZZ=OFF -DBUILD_EXAMPLES=OFF -DBUILD_DOC=OFF \
-    -DENABLE_BZIP2=OFF -DENABLE_LZMA=OFF -DENABLE_ZSTD=OFF -DENABLE_OPENSSL=ON \
+    -DENABLE_BZIP2=ON -DENABLE_LZMA=ON -DENABLE_ZSTD=ON -DCMAKE_FIND_ROOT_PATH="$DEPS" -DENABLE_OPENSSL=ON \
     -DENABLE_GNUTLS=OFF -DENABLE_MBEDTLS=OFF -DENABLE_COMMONCRYPTO=OFF -DENABLE_WINDOWS_CRYPTO=OFF >/dev/null
   cmake --build build -j"$NPROC"
   cmake --install build
@@ -157,11 +173,12 @@ compat_link() {
   local dir="$BUILD/compat-configure"
   mkdir -p "$dir"
   for src in "${COMPAT_SOURCES[@]}"; do
-    $CC $DEP_CFLAGS -c "$COMPAT/$src.c" -o "$dir/$src.o"
+    # A command substitution runs this, where set -e does not hold.
+    $CC $DEP_CFLAGS -I"$DEPS/include" -c "$COMPAT/$src.c" -o "$dir/$src.o" || return 1
   done
   # gophper_signal.c refers to Zend, which a test program does not have.
   echo 'void (*zend_interrupt_function)(void *);' > "$dir/zend_stub.c"
-  $CC $CFLAGS -c "$dir/zend_stub.c" -o "$dir/zend_stub.o"
+  $CC $CFLAGS -c "$dir/zend_stub.c" -o "$dir/zend_stub.o" || return 1
   local args=("$dir"/*.o)
   for fn in "${COMPAT_WRAPS[@]}"; do
     args+=("-Wl,--wrap=$fn")
@@ -171,24 +188,25 @@ compat_link() {
 
 # libcurl, built into php.wasm with ext/curl. Sockets and DNS come from compat/.
 build_curl() {
-  done_stamp curl "$CURL_VERSION" && return
+  done_stamp curl "$CURL_VERSION-2" && return
   local link
   link="$(compat_link)"
   fetch "https://curl.se/download/curl-$CURL_VERSION.tar.xz" "curl-$CURL_VERSION"
-  # wasi-libc's headers hide these, and compat/ declares them only when
-  # force-included, which configure cannot be.
-  export curl_cv_func_socket=yes curl_cv_func_getaddrinfo=yes curl_cv_func_getaddrinfo_threadsafe=yes \
-    curl_cv_func_getpeername=yes curl_cv_func_getsockname=yes curl_cv_func_freeaddrinfo=yes
   # Without the forced compat header: configure declares each function it
   # checks itself, and the header's declarations would conflict.
-  CFLAGS="$CFLAGS -D_GNU_SOURCE -I$COMPAT/include -DNDEBUG" LIBS="$link" CPPFLAGS="-I$DEPS/include" LDFLAGS="$LDFLAGS -L$DEPS/lib" \
+  CFLAGS="$CFLAGS -D_GNU_SOURCE -I$COMPAT/include -DNDEBUG" LIBS="$link" CPPFLAGS="-I$DEPS/include -I$COMPAT/include" LDFLAGS="${LDFLAGS/-lwasi-emulated-getpid /} -L$DEPS/lib" \
     PKG_CONFIG_LIBDIR="$DEPS/lib/pkgconfig" PKG_CONFIG_PATH="" \
     ./configure --host=wasm32-wasi --build="$BUILD_TRIPLE" --prefix="$DEPS" --enable-static --disable-shared \
     --with-openssl="$DEPS" --with-zlib="$DEPS" --with-ca-bundle=/etc/gophper/ssl/cert.pem \
-    --disable-threaded-resolver --disable-ldap --disable-ldaps --disable-rtsp --disable-dict --disable-telnet \
-    --disable-tftp --disable-pop3 --disable-imap --disable-smtp --disable-gopher --disable-mqtt --disable-manual \
-    --disable-docs --disable-ntlm --disable-kerberos-auth --without-libpsl --without-brotli --without-zstd \
-    --without-nghttp2 --without-libidn2 --without-libssh2 --disable-ipv6
+    --disable-threaded-resolver --disable-ldap --disable-ldaps --disable-manual \
+    --disable-docs --disable-kerberos-auth --without-libpsl --with-brotli="$DEPS" --with-zstd="$DEPS" \
+    --with-nghttp2="$DEPS" --without-libidn2 --with-libssh2="$DEPS" --enable-ipv6
+  # compat/ has all of these. curl would build without them, and then has no
+  # IPv6 lookups or local addresses.
+  local have
+  for have in GETADDRINFO FREEADDRINFO GETSOCKNAME GETPEERNAME SOCKETPAIR IF_NAMETOINDEX GETIFADDRS NET_IF_H; do
+    grep -q "^#define HAVE_$have 1$" lib/curl_config.h || { echo "curl: configure missed HAVE_$have" >&2; return 1; }
+  done
   # compat/ was in LIBS for configure only, and libtool refuses plain
   # objects in a library. A static library links nothing anyway.
   find . -name Makefile -exec sed -i.bak -e "s|$BUILD/compat-configure/[^ ]*||g" {} +
@@ -196,7 +214,7 @@ build_curl() {
   make -C lib install
   make -C include install
   make install-pkgconfigDATA
-  mark_done curl "$CURL_VERSION"
+  mark_done curl "$CURL_VERSION-2"
 }
 
 # For gd.
@@ -225,9 +243,9 @@ build_libjpeg() {
 
 # ICU for intl. Cross-compiling ICU needs a native build of its tools, which
 # also builds the data, from ICU's data sources, filtered by
-# scripts/icu-filter.json: English and Japanese only. The data is an archive
-# file, read at runtime from /etc/gophper/icu: a static copy would
-# fill every instance's memory with it.
+# scripts/icu-filter.json. The data is an archive, whose files package
+# icudata shows at /etc/gophper/icu: a static copy would fill every
+# instance's memory with it.
 build_icu() {
   local stamp
   stamp="$ICU_VERSION-$(shasum "$ROOT/scripts/icu-filter.json" | cut -c1-8)"
@@ -307,8 +325,198 @@ build_phpredis() {
   mark_done phpredis "$stamp"
 }
 
+# cmake_install builds a CMake project for wasm, static only.
+cmake_install() {
+  cmake -S . -B wasm-build -DCMAKE_TOOLCHAIN_FILE="$WASI_SDK/share/cmake/wasi-sdk-p1.cmake" -DWASI_SDK_PREFIX="$WASI_SDK" \
+    -DCMAKE_C_FLAGS="$DEP_CFLAGS -DNDEBUG" -DCMAKE_CXX_FLAGS="$DEP_CFLAGS -DNDEBUG -fno-exceptions" -DCMAKE_BUILD_TYPE=None \
+    -DCMAKE_INSTALL_PREFIX="$DEPS" -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_PREFIX_PATH="$DEPS" -DCMAKE_FIND_ROOT_PATH="$DEPS" \
+    -DBUILD_SHARED_LIBS=OFF "$@" >/dev/null
+  cmake --build wasm-build -j"$NPROC"
+  cmake --install wasm-build
+}
+
+# HTTP/2, for curl.
+build_nghttp2() {
+  done_stamp nghttp2 "$NGHTTP2_VERSION" && return
+  fetch "https://github.com/nghttp2/nghttp2/releases/download/v$NGHTTP2_VERSION/nghttp2-$NGHTTP2_VERSION.tar.xz" "nghttp2-$NGHTTP2_VERSION"
+  autotools --enable-lib-only
+  mark_done nghttp2 "$NGHTTP2_VERSION"
+}
+
+# Content encodings, for curl.
+build_brotli() {
+  done_stamp brotli "$BROTLI_VERSION" && return
+  fetch "https://github.com/google/brotli/archive/refs/tags/v$BROTLI_VERSION.tar.gz" "brotli-$BROTLI_VERSION"
+  cmake_install -DBROTLI_DISABLE_TESTS=ON -DBROTLI_BUILD_TOOLS=OFF
+  mark_done brotli "$BROTLI_VERSION"
+}
+
+# For curl and zip.
+build_zstd() {
+  done_stamp zstd "$ZSTD_VERSION" && return
+  fetch "https://github.com/facebook/zstd/releases/download/v$ZSTD_VERSION/zstd-$ZSTD_VERSION.tar.gz" "zstd-$ZSTD_VERSION"
+  cd build/cmake
+  cmake_install -DZSTD_BUILD_PROGRAMS=OFF -DZSTD_BUILD_SHARED=OFF -DZSTD_BUILD_TESTS=OFF -DZSTD_MULTITHREAD_SUPPORT=OFF -DZSTD_LEGACY_SUPPORT=OFF
+  mark_done zstd "$ZSTD_VERSION"
+}
+
+# For zip.
+build_xz() {
+  done_stamp xz "$XZ_VERSION" && return
+  fetch "https://github.com/tukaani-project/xz/releases/download/v$XZ_VERSION/xz-$XZ_VERSION.tar.xz" "xz-$XZ_VERSION"
+  autotools --disable-threads --disable-xz --disable-xzdec --disable-lzmadec --disable-lzmainfo --disable-scripts --disable-doc --disable-nls
+  mark_done xz "$XZ_VERSION"
+}
+
+# For password_hash(). Without threads: it computes the lanes in turn.
+build_argon2() {
+  done_stamp argon2 "$ARGON2_VERSION" && return
+  fetch "https://github.com/P-H-C/phc-winner-argon2/archive/refs/tags/$ARGON2_VERSION.tar.gz" "phc-winner-argon2-$ARGON2_VERSION"
+  local objs=()
+  # libsodium has an Argon2 and a BLAKE2b of its own with the same names, and
+  # with other parameters.
+  {
+    echo '#ifndef GOPHPER_ARGON2_NAMES'
+    echo '#define GOPHPER_ARGON2_NAMES'
+    grep -ohE '\b(argon2(i|d|id)?_[a-z0-9_]+|blake2b(_[a-z_]+)?) *\(' include/argon2.h src/blake2/blake2.h | tr -d ' (' | sort -u | sed 's/.*/#define & phc_&/'
+    echo '#endif'
+  } > names.h
+  cat names.h include/argon2.h > argon2.h.new
+  mv argon2.h.new include/argon2.h
+  for src in argon2 core blake2/blake2b thread encoding ref; do
+    $CC $DEP_CFLAGS -DNDEBUG -DARGON2_NO_THREADS -include names.h -Iinclude -Isrc -c "src/$src.c" -o "$(basename "$src").o"
+    objs+=("$(basename "$src").o")
+  done
+  rm -f "$DEPS/lib/libargon2.a"
+  "$AR" rcs "$DEPS/lib/libargon2.a" "${objs[@]}"
+  cp include/argon2.h "$DEPS/include/"
+  cat > "$DEPS/lib/pkgconfig/libargon2.pc" <<PC
+prefix=$DEPS
+
+Name: libargon2
+Description: Argon2
+Version: $ARGON2_VERSION
+Libs: -L\${prefix}/lib -largon2
+Cflags: -I\${prefix}/include
+PC
+  mark_done argon2 "$ARGON2_VERSION"
+}
+
+# For gd.
+build_libwebp() {
+  done_stamp libwebp "$LIBWEBP_VERSION" && return
+  fetch "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-$LIBWEBP_VERSION.tar.gz" "libwebp-$LIBWEBP_VERSION"
+  autotools --disable-threading --disable-png --disable-jpeg --disable-tiff --disable-gif --disable-gl --disable-sdl --disable-wic \
+    --disable-sse2 --disable-sse4.1 --disable-avx2 --disable-neon --enable-libwebpmux --enable-libwebpdemux
+  mark_done libwebp "$LIBWEBP_VERSION"
+}
+
+build_freetype() {
+  done_stamp freetype "$FREETYPE_VERSION" && return
+  fetch "https://download.savannah.gnu.org/releases/freetype/freetype-$FREETYPE_VERSION.tar.xz" "freetype-$FREETYPE_VERSION"
+  # It builds a tool for this machine first.
+  CC_BUILD=cc autotools --with-zlib=yes --with-png=yes --with-bzip2=no --with-harfbuzz=no --with-brotli=yes
+  mark_done freetype "$FREETYPE_VERSION"
+}
+
+build_libaom() {
+  done_stamp libaom "$LIBAOM_VERSION" && return
+  fetch "https://storage.googleapis.com/aom-releases/libaom-$LIBAOM_VERSION.tar.gz" "libaom-$LIBAOM_VERSION"
+  # The largest library by far, for images that few read. So it is built for
+  # its size, and without what only speeds it up.
+  DEP_CFLAGS="$DEP_CFLAGS -Oz" cmake_install -DAOM_TARGET_CPU=generic -DCONFIG_MULTITHREAD=0 -DCONFIG_RUNTIME_CPU_DETECT=0 -DENABLE_DOCS=0 -DENABLE_EXAMPLES=0 \
+    -DENABLE_TESTS=0 -DENABLE_TOOLS=0 -DCONFIG_WEBM_IO=0 -DCONFIG_AV1_HIGHBITDEPTH=1 -DCONFIG_REALTIME_ONLY=0 -DCONFIG_OS_SUPPORT=0
+  mark_done libaom "$LIBAOM_VERSION"
+}
+
+build_libavif() {
+  done_stamp libavif "$LIBAVIF_VERSION" && return
+  fetch "https://github.com/AOMediaCodec/libavif/archive/refs/tags/v$LIBAVIF_VERSION.tar.gz" "libavif-$LIBAVIF_VERSION"
+  cmake_install -DAVIF_CODEC_AOM=SYSTEM -DAVIF_LIBYUV=OFF -DAVIF_LIBSHARPYUV=OFF -DAVIF_BUILD_APPS=OFF -DAVIF_BUILD_TESTS=OFF
+  mark_done libavif "$LIBAVIF_VERSION"
+}
+
+# For mb_ereg().
+build_oniguruma() {
+  done_stamp oniguruma "$ONIGURUMA_VERSION" && return
+  fetch "https://github.com/kkos/oniguruma/releases/download/v$ONIGURUMA_VERSION/onig-$ONIGURUMA_VERSION.tar.gz" "onig-$ONIGURUMA_VERSION"
+  autotools
+  mark_done oniguruma "$ONIGURUMA_VERSION"
+}
+
+# For xsl.
+build_libxslt() {
+  done_stamp libxslt "$LIBXSLT_VERSION" && return
+  fetch "https://download.gnome.org/sources/libxslt/${LIBXSLT_VERSION%.*}/libxslt-$LIBXSLT_VERSION.tar.xz" "libxslt-$LIBXSLT_VERSION"
+  # Its configure finds no vsnprintf(), as wasm checks the type of a call.
+  export ac_cv_func_vsnprintf=yes ac_cv_func_vfprintf=yes ac_cv_func_vsprintf=yes ac_cv_func_printf=yes \
+    ac_cv_func_sprintf=yes ac_cv_func_fprintf=yes ac_cv_func_snprintf=yes ac_cv_func_sscanf=yes
+  autotools --without-python --without-crypto --without-plugins --with-libxml-prefix="$DEPS" --without-debugger
+  mark_done libxslt "$LIBXSLT_VERSION"
+}
+
+build_tidy() {
+  done_stamp tidy "$TIDY_VERSION" && return
+  fetch "https://github.com/htacg/tidy-html5/archive/refs/tags/$TIDY_VERSION.tar.gz" "tidy-html5-$TIDY_VERSION"
+  # WASI has utime() in the place that POSIX gives it.
+  sed -i.bak 's|<sys/utime.h>|<utime.h>|' include/tidyplatform.h
+  cmake_install -DBUILD_SHARED_LIB=OFF -DSUPPORT_CONSOLE_APP=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+  mark_done tidy "$TIDY_VERSION"
+}
+
+# SFTP and SCP, for curl.
+build_libssh2() {
+  done_stamp libssh2 "$LIBSSH2_VERSION" && return
+  fetch "https://github.com/libssh2/libssh2/releases/download/libssh2-$LIBSSH2_VERSION/libssh2-$LIBSSH2_VERSION.tar.gz" "libssh2-$LIBSSH2_VERSION"
+  cmake_install -DCRYPTO_BACKEND=OpenSSL -DBUILD_EXAMPLES=OFF -DBUILD_TESTING=OFF -DENABLE_ZLIB_COMPRESSION=ON
+  mark_done libssh2 "$LIBSSH2_VERSION"
+}
+
+# The numbers of gmp. compat/gmp.h is GMP's interface on top of it, as GMP
+# itself is under the LGPL.
+build_libtommath() {
+  done_stamp libtommath "$LIBTOMMATH_VERSION" && return
+  fetch "https://github.com/libtom/libtommath/releases/download/v$LIBTOMMATH_VERSION/ltm-$LIBTOMMATH_VERSION.tar.xz" "libtommath-$LIBTOMMATH_VERSION"
+  # compat/gophper_gmp.c is GMP's interface over it, and allocates.
+  local flags=(-DNDEBUG -DMP_FIXED_CUTOFFS -DMP_NO_ZERO_ON_FREE -DMP_USE_MEMSET -DMP_MALLOC=gophper_gmp_malloc
+    -DMP_REALLOC=gophper_gmp_realloc -DMP_CALLOC=gophper_gmp_calloc -DMP_FREE=gophper_gmp_free)
+  local objs=()
+  for src in *mp_*.c; do
+    $CC $DEP_CFLAGS "${flags[@]}" -I. -c "$src" -o "${src%.c}.o" &
+    objs+=("${src%.c}.o")
+  done
+  wait
+  rm -f "$DEPS/lib/libtommath.a"
+  "$AR" rcs "$DEPS/lib/libtommath.a" "${objs[@]}"
+  cp tommath.h "$DEPS/include/"
+  mark_done libtommath "$LIBTOMMATH_VERSION"
+}
+
+# For the yaml extension.
+build_libyaml() {
+  done_stamp libyaml "$LIBYAML_VERSION" && return
+  fetch "https://github.com/yaml/libyaml/archive/refs/tags/$LIBYAML_VERSION.tar.gz" "libyaml-$LIBYAML_VERSION"
+  cmake_install -DBUILD_TESTING=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+  mark_done libyaml "$LIBYAML_VERSION"
+}
+
+# The sources of the extensions in PECL. scripts/build.sh puts them in php-src.
+build_pecl() {
+  local name repo tag
+  for entry in "${PECL[@]}"; do
+    read -r name repo tag <<< "$entry"
+    done_stamp "pecl_$name" "$tag" && continue
+    fetch "https://github.com/$repo/archive/$tag.tar.gz" "${repo#*/}-${tag#v}"
+    rm -rf "$BUILD/pecl/$name"
+    mkdir -p "$BUILD/pecl"
+    cp -R . "$BUILD/pecl/$name"
+    mark_done "pecl_$name" "$tag"
+  done
+}
+
 libs=("$@")
-[[ ${#libs[@]} -gt 0 ]] || libs=(zlib libxml2 sqlite openssl libpq libsodium libzip curl libpng libjpeg icu bzip2 phpredis)
+[[ ${#libs[@]} -gt 0 ]] || libs=(zlib bzip2 zstd xz brotli libxml2 libxslt sqlite openssl libpq libsodium libzip nghttp2 libssh2 curl
+  libpng libjpeg libwebp freetype libaom libavif icu oniguruma tidy argon2 libtommath libyaml phpredis pecl)
 for lib in "${libs[@]}"; do
   ( "build_$lib" )
 done

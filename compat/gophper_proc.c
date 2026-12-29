@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
+#include <pty.h>
 #include <spawn.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -56,12 +57,23 @@ struct gophper_child_fd {
 	int32_t path_len;
 };
 
+/* What a child has used, as proc_wait writes it. */
+struct gophper_usage {
+	int64_t user_us;
+	int64_t system_us;
+	int64_t maxrss_kb;
+};
+
+#define GOPHPER_WAIT_NOHANG 1
+#define GOPHPER_WAIT_KEEP 2
+
 /* Return a WASI errno, or 0. proc_wait returns a pid, 0, or -errno. */
 GOPHPER_IMPORT("pipe_open") int32_t host_pipe_open(int32_t read_fd, int32_t write_fd);
+GOPHPER_IMPORT("pty_open") int32_t host_pty_open(int32_t master_fd, int32_t slave_fd);
 GOPHPER_IMPORT("proc_spawn") int32_t host_proc_spawn(const char *path, int32_t path_len, int32_t search,
 	const char *argv, int32_t argv_len, const char *envp, int32_t envp_len, const char *cwd, int32_t cwd_len,
 	const struct gophper_child_fd *fds, int32_t nfds, int32_t *pid);
-GOPHPER_IMPORT("proc_wait") int32_t host_proc_wait(int32_t pid, int32_t nohang, int32_t *status);
+GOPHPER_IMPORT("proc_wait") int32_t host_proc_wait(int32_t pid, int32_t flags, int32_t *status, struct gophper_usage *usage);
 GOPHPER_IMPORT("proc_kill") int32_t host_proc_kill(int32_t pid, int32_t sig);
 
 int gophper_fd_resolve(int fd);
@@ -72,9 +84,9 @@ int __real_close(int);
 
 extern char **environ;
 
-/* pipe(2) */
+/* pipe(2) and openpty(3) */
 
-int __wrap_pipe(int fds[2])
+static int gophper_pipe_pair(int fds[2], int32_t (*host_open)(int32_t, int32_t))
 {
 	int r = open("/.gophper/socket", O_RDONLY);
 	if (r < 0) {
@@ -91,7 +103,7 @@ int __wrap_pipe(int fds[2])
 		errno = ENOMEM;
 		return -1;
 	}
-	int err = host_pipe_open(r, w);
+	int err = host_open(r, w);
 	if (err != 0) {
 		close(r);
 		close(w);
@@ -100,6 +112,27 @@ int __wrap_pipe(int fds[2])
 	}
 	fds[0] = r;
 	fds[1] = w;
+	return 0;
+}
+
+int __wrap_pipe(int fds[2])
+{
+	return gophper_pipe_pair(fds, host_pipe_open);
+}
+
+/* PHP asks for no name, mode or size. */
+int openpty(int *master, int *slave, char *name, const struct termios *termp, const struct winsize *winp)
+{
+	int fds[2];
+	if (name != NULL || termp != NULL || winp != NULL) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (gophper_pipe_pair(fds, host_pty_open) != 0) {
+		return -1;
+	}
+	*master = fds[0];
+	*slave = fds[1];
 	return 0;
 }
 
@@ -274,6 +307,7 @@ static int gophper_describe(int child, int fd, struct gophper_child_fd *d)
 	const char *path = gophper_fd_path(t, &flags);
 	if (path != NULL) {
 		d->kind = GOPHPER_CHILD_FILE;
+		d->value = t;
 		d->flags = gophper_open_flags(flags) & ~(GOPHPER_OPEN_CREATE | GOPHPER_OPEN_TRUNCATE | GOPHPER_OPEN_EXCLUSIVE);
 		d->path = path;
 		d->path_len = (int32_t) strlen(path);
@@ -421,10 +455,11 @@ int posix_spawnp(pid_t *__restrict pid, const char *__restrict file, const posix
 
 /* wait(2) and kill(2) */
 
-pid_t waitpid(pid_t pid, int *status, int options)
+pid_t wait4(pid_t pid, int *status, int options, struct rusage *ru)
 {
 	int32_t st = 0;
-	int32_t r = host_proc_wait(pid, (options & WNOHANG) != 0, &st);
+	struct gophper_usage u = {0};
+	int32_t r = host_proc_wait(pid, (options & WNOHANG) ? GOPHPER_WAIT_NOHANG : 0, &st, &u);
 	if (r < 0) {
 		errno = -r;
 		return -1;
@@ -432,29 +467,130 @@ pid_t waitpid(pid_t pid, int *status, int options)
 	if (r > 0 && status != NULL) {
 		*status = st;
 	}
+	if (r > 0 && ru != NULL) {
+		*ru = (struct rusage){
+			.ru_utime = {.tv_sec = u.user_us / 1000000, .tv_usec = u.user_us % 1000000},
+			.ru_stime = {.tv_sec = u.system_us / 1000000, .tv_usec = u.system_us % 1000000},
+			.ru_maxrss = (long) u.maxrss_kb,
+		};
+	}
 	return r;
+}
+
+pid_t wait3(int *status, int options, struct rusage *ru)
+{
+	return wait4(-1, status, options, ru);
+}
+
+pid_t waitpid(pid_t pid, int *status, int options)
+{
+	return wait4(pid, status, options, NULL);
 }
 
 pid_t wait(int *status)
 {
-	return waitpid(-1, status, 0);
+	return wait4(-1, status, 0, NULL);
+}
+
+/* gophper_child_info waits for a child as waitpid does, and describes its end
+ * in info. It returns what host_proc_wait does. */
+static int32_t gophper_child_info(pid_t pid, int32_t flags, siginfo_t *info)
+{
+	int32_t st = 0;
+	struct gophper_usage u = {0};
+	int32_t r = host_proc_wait(pid, flags, &st, &u);
+	if (r > 0) {
+		*info = (siginfo_t){.si_signo = SIGCHLD, .si_code = WIFEXITED(st) ? CLD_EXITED : CLD_KILLED};
+		info->si_pid = r;
+		info->si_uid = getuid();
+		info->si_status = WIFEXITED(st) ? WEXITSTATUS(st) : WTERMSIG(st);
+		/* In clock ticks, of which a second has 100. */
+		info->si_utime = u.user_us / 10000;
+		info->si_stime = u.system_us / 10000;
+	}
+	return r;
+}
+
+/* gophper_sigchld_info describes a child that has ended and that no wait(2)
+ * has taken, for SIGCHLD. It leaves info alone when there is none. */
+void gophper_sigchld_info(siginfo_t *info)
+{
+	(void) gophper_child_info(-1, GOPHPER_WAIT_NOHANG | GOPHPER_WAIT_KEEP, info);
+}
+
+int waitid(int type, id_t id, siginfo_t *info, int options)
+{
+	const int states = WEXITED | WSTOPPED | WCONTINUED;
+	if (!(options & states) || (options & ~(states | WNOHANG | WNOWAIT))) {
+		errno = EINVAL;
+		return -1;
+	}
+	pid_t pid;
+	switch (type) {
+	case P_ALL:
+		pid = -1;
+		break;
+	case P_PID:
+		if ((pid_t) id <= 0) {
+			errno = EINVAL;
+			return -1;
+		}
+		pid = (pid_t) id;
+		break;
+	case P_PGID:
+		if ((pid_t) id < 0) {
+			errno = EINVAL;
+			return -1;
+		}
+		/* A group of its own number, or that of the caller. -1 is every
+		 * child to waitpid(2), and no group has that number here. */
+		if (id == 1) {
+			errno = ECHILD;
+			return -1;
+		}
+		pid = -(pid_t) id;
+		break;
+	default:
+		errno = EINVAL;
+		return -1;
+	}
+	siginfo_t found = {0};
+	int32_t flags = ((options & WNOHANG) ? GOPHPER_WAIT_NOHANG : 0) | ((options & WNOWAIT) ? GOPHPER_WAIT_KEEP : 0);
+	if (!(options & WEXITED)) {
+		/* No child stops or continues here, as far as the host tells. */
+		flags = GOPHPER_WAIT_NOHANG | GOPHPER_WAIT_KEEP;
+	}
+	int32_t r = gophper_child_info(pid, flags, &found);
+	if (r < 0) {
+		errno = -r;
+		return -1;
+	}
+	if (!(options & WEXITED)) {
+		if (!(options & WNOHANG)) {
+			errno = ECHILD;
+			return -1;
+		}
+		found = (siginfo_t){0};
+	}
+	if (info != NULL) {
+		*info = found;
+	}
+	return 0;
 }
 
 int kill(pid_t pid, int sig)
 {
-	/* The instance itself, or its process group, which is just itself. */
-	if (pid == getpid() || pid == 0) {
-		if (sig == 0) {
-			return 0;
+	bool self = pid == getpid();
+	if (!self) {
+		int err = host_proc_kill(pid, sig);
+		if (err != 0) {
+			errno = err;
+			return -1;
 		}
-		return raise(sig);
+		/* The host leaves this instance out of a group. */
+		self = pid == 0 || (pid < -1 && -pid == getpgrp());
 	}
-	int err = host_proc_kill(pid, sig);
-	if (err != 0) {
-		errno = err;
-		return -1;
-	}
-	return 0;
+	return self && sig != 0 ? raise(sig) : 0;
 }
 
 /* popen(3) */

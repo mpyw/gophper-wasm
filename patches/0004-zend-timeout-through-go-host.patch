@@ -1,8 +1,8 @@
 diff --git a/Zend/zend_execute_API.c b/Zend/zend_execute_API.c
-index 3160bc0e..fad39321 100644
+index 2c361bb4..ee4765b4 100644
 --- a/Zend/zend_execute_API.c
 +++ b/Zend/zend_execute_API.c
-@@ -1473,6 +1473,13 @@ ZEND_API zend_result zend_eval_string_ex(const char *str, zval *retval_ptr, cons
+@@ -1496,6 +1496,13 @@ ZEND_API zend_result zend_eval_string_ex(const char *str, zval *retval_ptr, cons
  
  static void zend_set_timeout_ex(zend_long seconds, bool reset_signals);
  
@@ -16,7 +16,7 @@ index 3160bc0e..fad39321 100644
  ZEND_API ZEND_NORETURN void ZEND_FASTCALL zend_timeout(void) /* {{{ */
  {
  #if defined(PHP_WIN32)
-@@ -1630,6 +1637,11 @@ static void zend_set_timeout_ex(zend_long seconds, bool reset_signals) /* {{{ */
+@@ -1653,6 +1660,11 @@ static void zend_set_timeout_ex(zend_long seconds, bool reset_signals) /* {{{ */
  		tq_timer = NULL;
  		zend_error_noreturn(E_ERROR, "Could not queue new timer");
  	}
@@ -28,7 +28,7 @@ index 3160bc0e..fad39321 100644
  #elif defined(ZEND_MAX_EXECUTION_TIMERS)
  	if (seconds > 0) {
  		zend_max_execution_timer_settime(seconds);
-@@ -1718,6 +1730,10 @@ void zend_unset_timeout(void) /* {{{ */
+@@ -1741,6 +1753,10 @@ void zend_unset_timeout(void) /* {{{ */
  		}
  		tq_timer = NULL;
  	}

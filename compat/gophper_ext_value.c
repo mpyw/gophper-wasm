@@ -115,8 +115,7 @@ static bool encode(smart_str *s, zval *zv, int depth)
 				gophper_put_str(s, ZSTR_VAL(key), ZSTR_LEN(key));
 			} else {
 				smart_str_appendc(s, 'i');
-				/* zend_ulong has 32 bits here, and the index may be negative. */
-				gophper_put_u64(s, (uint64_t) (int64_t) (zend_long) index);
+				gophper_put_u64(s, index);
 			}
 			if (!encode(s, val, depth + 1) || over_limit()) {
 				return false;

@@ -1,5 +1,5 @@
 diff --git a/main/streams/xp_socket.c b/main/streams/xp_socket.c
-index aae7915b..9c1ed3ef 100644
+index 5317f376..101d9e24 100644
 --- a/main/streams/xp_socket.c
 +++ b/main/streams/xp_socket.c
 @@ -421,6 +421,15 @@ static int php_sockop_set_option(php_stream *stream, int option, int value, void

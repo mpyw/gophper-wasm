@@ -29,6 +29,9 @@ other="$OUT/base/linearmem_other.go"
 sed -i.bak '1s/.*/\/\/go:build !unix \&\& !windows/' "$other"
 rm "$other.bak"
 
+# A module may hold 500 MiB.
+go run ./scripts/minify "$OUT"
+
 rm -rf "$ROOT/php"
 mv "$OUT" "$ROOT/php"
-du -sh "$ROOT/php"
+scripts/check-size.sh

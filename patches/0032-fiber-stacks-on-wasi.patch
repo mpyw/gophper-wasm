@@ -1,0 +1,24 @@
+diff --git a/Zend/zend_fibers.h b/Zend/zend_fibers.h
+index ec495c9a..42c50033 100644
+--- a/Zend/zend_fibers.h
++++ b/Zend/zend_fibers.h
+@@ -22,9 +22,17 @@
+ #include "zend_API.h"
+ #include "zend_types.h"
+ 
+-#define ZEND_FIBER_GUARD_PAGES 1
++#ifdef ZEND_FIBER_GOPHPER /* GOPHPER: scripts/stackguard checks for the end instead */
++# define ZEND_FIBER_GUARD_PAGES 0
++#else
++# define ZEND_FIBER_GUARD_PAGES 1
++#endif
+ 
+-#define ZEND_FIBER_DEFAULT_C_STACK_SIZE (4096 * (((sizeof(void *)) < 8) ? 256 : 512))
++#ifdef ZEND_FIBER_GOPHPER /* GOPHPER: the memory ends at 4 GB, and Go's own stack has much of what a C stack holds */
++# define ZEND_FIBER_DEFAULT_C_STACK_SIZE (512 * 1024)
++#else
++# define ZEND_FIBER_DEFAULT_C_STACK_SIZE (4096 * (((sizeof(void *)) < 8) ? 256 : 512))
++#endif
+ 
+ BEGIN_EXTERN_C()
+ 

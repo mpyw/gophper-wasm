@@ -2,6 +2,7 @@ package phpwasm_test
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -28,6 +29,13 @@ type host struct {
 func (host) Sig_take(*base.Module) int64          { return 0 }
 func (host) Sig_watch(*base.Module, int64, int64) {}
 func (host) Fn_request(*base.Module, int32)       {}
+func (host) Umask(*base.Module) int32             { return 0o22 }
+func (host) Create_mode(*base.Module, int32)      {}
+
+// Process_id, Tty_mode and Path_stat answer with an error, as a host without them does.
+func (host) Process_id(*base.Module, int32, int32, int32) int32       { return -52 }
+func (host) Tty_mode(*base.Module, int32, int32) int32                { return 52 }
+func (host) Path_stat(*base.Module, int32, int32, int32, int32) int32 { return 52 }
 
 func (h host) Yield(m *base.Module) {
 	if h.yield != nil {
@@ -266,16 +274,18 @@ func TestExtensionDefinitions(t *testing.T) {
 
 // TestRecursion checks that no depth of recursion ends this process.
 func TestRecursion(t *testing.T) {
-	for name, tt := range map[string]struct{ code, want string }{
+	for name, tt := range map[string]struct{ code, want, ini string }{
 		// PHP counts its own stack.
-		"callbacks": {`function f() { array_map("f", [1]); } f();`, "Maximum call stack size"},
-		"json":      {`$a = []; for ($i = 0; $i < 1e6; $i++) $a = [$a]; echo json_encode($a, 0, PHP_INT_MAX) === false ? json_last_error_msg() : "?";`, ""},
+		"callbacks":            {code: `function f() { array_map("f", [1]); } f();`, want: "Maximum call stack size"},
+		"methods":              {code: `class C { function __toString() { return "$this"; } } echo new C;`, want: "Maximum call stack size"},
+		"a limit past the end": {code: `function f() { array_map("f", [1]); } f();`, want: "Maximum call stack size", ini: "zend.max_allowed_stack_size=64M"},
+		"json":                 {code: `$a = []; for ($i = 0; $i < 1e6; $i++) $a = [$a]; echo json_encode($a, 0, PHP_INT_MAX) === false ? json_last_error_msg() : "?";`, want: ""},
 		// Nothing in PHP counts these: scripts/stackguard does.
-		"freeing arrays":  {`$a = null; for ($i = 0; $i < 5e6; $i++) $a = [$a]; echo "built"; $a = null;`, "built"},
-		"freeing objects": {`$a = null; for ($i = 0; $i < 5e6; $i++) { $o = new stdClass; $o->a = $a; $a = $o; } unset($o); echo "built"; $a = null;`, "built"},
+		"freeing arrays":  {code: `$a = null; for ($i = 0; $i < 5e6; $i++) $a = [$a]; echo "built"; $a = null;`, want: "built"},
+		"freeing objects": {code: `$a = null; for ($i = 0; $i < 5e6; $i++) { $o = new stdClass; $o->a = $a; $a = $o; } unset($o); echo "built"; $a = null;`, want: "built"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			out, err := run(t, host{}, nil, "-d", "memory_limit=-1", "-r", tt.code)
+			out, err := run(t, host{}, nil, "-d", "memory_limit=-1", "-d", cmp.Or(tt.ini, "display_errors=1"), "-r", tt.code)
 			if !strings.Contains(out, tt.want) {
 				t.Errorf("output: %.300s", out)
 			}

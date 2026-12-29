@@ -38,6 +38,8 @@ int gophper_socket_kind(int fd);
 void gophper_stat_fill(const char *path, struct stat *st, int follow);
 
 int __real_open(const char *, int, ...);
+void gophper_fd_opened(int fd); /* gophper_net.c */
+int gophper_open_mode(const char *path, int flags, mode_t mode); /* gophper_compat.c */
 
 int __real_close(int);
 int __real_fcntl(int, int, ...);
@@ -168,10 +170,11 @@ int __wrap_open(const char *path, int flags, ...)
 		mode = va_arg(ap, mode_t);
 		va_end(ap);
 	}
-	int fd = __real_open(path, flags, mode);
+	int fd = gophper_open_mode(path, flags, mode);
 	if (fd < 0) {
 		return fd;
 	}
+	gophper_fd_opened(fd);
 	struct gophper_fd *e = gophper_fd_at(fd, true);
 	if (e == NULL) {
 		return fd;
@@ -228,7 +231,8 @@ static int gophper_fd_alias(int target, int at)
 
 static bool gophper_fd_valid(int fd)
 {
-	return fd >= 0 && __real_fcntl(fd, F_GETFD) >= 0;
+	/* F_GETFD succeeds for any number in wasi-libc. */
+	return fd >= 0 && __real_fcntl(fd, F_GETFL) >= 0;
 }
 
 int __wrap_dup(int fd)

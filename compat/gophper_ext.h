@@ -170,7 +170,8 @@ extern int gophper_func_slot;
 /* Per-request state of gophper_ext_call.c. */
 void gophper_call_rshutdown(void);
 void gophper_call_deactivate(void);
-void gophper_exit_later(void);
+typedef enum { GOPHPER_NO_EXIT, GOPHPER_EXIT, GOPHPER_GRACEFUL_EXIT } gophper_exit;
+void gophper_exit_later(bool graceful);
 zend_result gophper_default(zval *out, const zend_function *f, uint32_t i);
 
 #endif

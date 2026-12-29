@@ -1,7 +1,31 @@
-/* GOPHPER: wasi-libc's <sys/resource.h> has getrusage only. This adds
- * resource limits, which compat/gophper_compat.c keeps. */
+/* GOPHPER: wasi-libc's <sys/resource.h> has getrusage only, whose struct has
+ * two fields. This adds the others, which getrusage leaves alone, and resource
+ * limits, which compat/gophper_compat.c keeps. */
 #ifndef _GOPHPER_SYS_RESOURCE_H
 #define _GOPHPER_SYS_RESOURCE_H
+
+/* The fields that wasi-libc's getrusage writes come first, as there. */
+#define __wasilibc___struct_rusage_h
+#include <sys/time.h>
+
+struct rusage {
+	struct timeval ru_utime;
+	struct timeval ru_stime;
+	long ru_maxrss;
+	long ru_ixrss;
+	long ru_idrss;
+	long ru_isrss;
+	long ru_minflt;
+	long ru_majflt;
+	long ru_nswap;
+	long ru_inblock;
+	long ru_oublock;
+	long ru_msgsnd;
+	long ru_msgrcv;
+	long ru_nsignals;
+	long ru_nvcsw;
+	long ru_nivcsw;
+};
 
 #include_next <sys/resource.h>
 

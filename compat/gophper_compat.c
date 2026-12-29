@@ -32,12 +32,56 @@ static void gophper_init_cwd(void)
 
 
 
-static mode_t gophper_umask = 022;
+/* WASI creates files without a mode. The host takes it from create_mode,
+ * just before. The first umask is the host process's own. */
+#define GOPHPER_IMPORT(name) __attribute__((import_module("gophper"), import_name(name)))
+GOPHPER_IMPORT("create_mode") void host_create_mode(int32_t mode);
+GOPHPER_IMPORT("umask") int32_t host_umask(void);
+GOPHPER_IMPORT("process_id") int32_t host_process_id(int32_t what, int32_t pid, int32_t group);
+
+static int32_t gophper_umask = -1;
+
+static int32_t gophper_umask_now(void)
+{
+	if (gophper_umask < 0) {
+		gophper_umask = host_umask();
+	}
+	return gophper_umask;
+}
+
 mode_t umask(mode_t mask)
 {
-	mode_t old = gophper_umask;
-	gophper_umask = mask & 0777;
+	mode_t old = (mode_t) gophper_umask_now();
+	gophper_umask = (int32_t) (mask & 0777);
 	return old;
+}
+
+/* The process is the host program's, and keeps its title. PHP remembers the
+ * one a script sets, for cli_get_process_title(). */
+void setproctitle(const char *fmt, ...)
+{
+	(void) fmt;
+}
+
+int __real_open(const char *path, int flags, ...);
+int gophper_open_mode(const char *path, int flags, mode_t mode)
+{
+	if (!(flags & O_CREAT)) {
+		return __real_open(path, flags);
+	}
+	host_create_mode((int32_t) (mode & 07777) & ~gophper_umask_now());
+	int fd = __real_open(path, flags, mode);
+	host_create_mode(-1);
+	return fd;
+}
+
+int __real_mkdir(const char *path, mode_t mode);
+int __wrap_mkdir(const char *path, mode_t mode)
+{
+	host_create_mode((int32_t) (mode & 07777) & ~gophper_umask_now());
+	int r = __real_mkdir(path, mode);
+	host_create_mode(-1);
+	return r;
 }
 
 
@@ -47,24 +91,28 @@ void tzset(void) {}
 
 /* Processes */
 
-pid_t getppid(void) { return 1; }
+/* What process_id() does. See ABI.md. */
+enum { PID_SELF, PID_PARENT, PID_GROUP, PID_SESSION, PID_SET_GROUP, PID_NEW_SESSION };
+
+pid_t getpid(void) { return host_process_id(PID_SELF, 0, 0); }
+pid_t getppid(void) { return host_process_id(PID_PARENT, 0, 0); }
 int getdtablesize(void) { return 1024; }
 pid_t fork(void) { errno = ENOSYS; return -1; }
-pid_t getpgrp(void) { return getpid(); }
-/* The instance is its own process group and session. */
-pid_t getpgid(pid_t pid) { return pid == 0 || pid == getpid() ? getpid() : (errno = ESRCH, -1); }
-pid_t getsid(pid_t pid) { return getpgid(pid); }
+static pid_t id_or_errno(int32_t r) { return r >= 0 ? r : (errno = -r, -1); }
+/* PHP and what it forked have groups and sessions of their own. */
+pid_t getpgrp(void) { return getpgid(0); }
+pid_t getpgid(pid_t pid) { return id_or_errno(host_process_id(PID_GROUP, pid, 0)); }
+pid_t getsid(pid_t pid) { return id_or_errno(host_process_id(PID_SESSION, pid, 0)); }
 char *ctermid(char *s) { static char tty[] = "/dev/tty"; return s ? strcpy(s, tty) : tty; }
 /* Priorities are the host's business. */
 int nice(int inc) { (void) inc; return 0; }
-int getloadavg(double loadavg[], int nelem) { (void) loadavg; (void) nelem; errno = ENOSYS; return -1; }
 int seteuid(uid_t uid) { return uid == geteuid() ? 0 : (errno = EPERM, -1); }
 int setegid(gid_t gid) { return gid == getegid() ? 0 : (errno = EPERM, -1); }
-pid_t setsid(void) { errno = EPERM; return -1; }
-int setpgid(pid_t pid, pid_t pgid) { errno = EPERM; return -1; }
+pid_t setsid(void) { return id_or_errno(host_process_id(PID_NEW_SESSION, 0, 0)); }
+int setpgid(pid_t pid, pid_t pgid) { return id_or_errno(host_process_id(PID_SET_GROUP, pid, pgid)) < 0 ? -1 : 0; }
 char *ttyname(int fd) { errno = ENOTTY; return NULL; }
-int setuid(uid_t uid) { errno = EPERM; return -1; }
-int setgid(gid_t gid) { errno = EPERM; return -1; }
+int setuid(uid_t uid) { return uid == getuid() ? 0 : (errno = EPERM, -1); }
+int setgid(gid_t gid) { return gid == getgid() ? 0 : (errno = EPERM, -1); }
 int initgroups(const char *user, gid_t group) { errno = EPERM; return -1; }
 
 int mkstemp(char *template)
@@ -197,6 +245,16 @@ int setrlimit(int resource, const struct rlimit *rlim)
 	}
 	gophper_rlimits[resource] = *rlim;
 	return 0;
+}
+
+long __real_sysconf(int name);
+long __wrap_sysconf(int name)
+{
+	struct rlimit files;
+	if (name == _SC_OPEN_MAX && getrlimit(RLIMIT_NOFILE, &files) == 0) {
+		return files.rlim_cur == RLIM_INFINITY ? -1 : (long) files.rlim_cur;
+	}
+	return __real_sysconf(name);
 }
 
 /* Special files cannot be made in WASI. */

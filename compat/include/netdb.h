@@ -1,4 +1,4 @@
-/* GOPHPER: copied from wasi-libc wasm32-wasip2/netdb.h (musl, MIT). Stubbed in gophper_compat.c on wasip1. */
+/* GOPHPER: copied from wasi-libc wasm32-wasip2/netdb.h (musl, MIT). Implemented in gophper_net.c. */
 #ifndef	_NETDB_H
 #define	_NETDB_H
 

@@ -1,0 +1,28 @@
+diff --git a/ext/spl/spl_fixedarray.c b/ext/spl/spl_fixedarray.c
+index b618de24..afcc39f0 100644
+--- a/ext/spl/spl_fixedarray.c
++++ b/ext/spl/spl_fixedarray.c
+@@ -97,12 +97,13 @@ static void spl_fixedarray_init_elems(spl_fixedarray *array, zend_long from, zen
+ 	}
+ }
+ 
++/* GOPHPER: zend_long_to_size(), so that a huge size does not get a small block. */
+ static zend_result spl_fixedarray_init_non_empty_struct(spl_fixedarray *array, zend_long size)
+ {
+ 	array->size = 0; /* reset size in case ecalloc() fails */
+ 	array->cached_resize = -1;
+ 	if (size) {
+-		array->elements = safe_femalloc(size, sizeof(zval), 0, /* fallible */ true);
++		array->elements = safe_femalloc(zend_long_to_size(size), sizeof(zval), 0, /* fallible */ true);
+ 		if (UNEXPECTED(!array->elements)) {
+ 			return FAILURE;
+ 		}
+@@ -207,7 +208,7 @@ static zend_result spl_fixedarray_resize(spl_fixedarray *array, zend_long size)
+ 		 * anything a destructor re-installed. */
+ 		spl_fixedarray_dtor(array);
+ 	} else if (size > array->size) {
+-		zval *elements = safe_ferealloc(array->elements, size, sizeof(zval), 0, /* fallible */ true);
++		zval *elements = safe_ferealloc(array->elements, zend_long_to_size(size), sizeof(zval), 0, /* fallible */ true);
+ 		if (UNEXPECTED(!elements)) {
+ 			array->cached_resize = -1;
+ 			return FAILURE;

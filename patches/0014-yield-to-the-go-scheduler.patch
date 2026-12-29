@@ -1,8 +1,48 @@
 diff --git a/Zend/zend_execute.c b/Zend/zend_execute.c
-index a5f9d1e8..7460d4d0 100644
+index e929bc41..9e3c41e7 100644
 --- a/Zend/zend_execute.c
 +++ b/Zend/zend_execute.c
-@@ -4352,12 +4352,31 @@ ZEND_API ZEND_COLD void ZEND_FASTCALL zend_fcall_interrupt(zend_execute_data *ca
+@@ -2189,10 +2189,10 @@ static zend_never_inline void zend_assign_to_string_offset(zval *str, zval *dim,
+ 		}
+ 	}
+ 
+-	if ((size_t)offset >= ZSTR_LEN(s)) {
++	if ((zend_ulong)offset >= ZSTR_LEN(s)) { /* GOPHPER: an int may be above SIZE_MAX, here and below. */
+ 		/* Extend string if needed */
+ 		zend_long old_len = ZSTR_LEN(s);
+-		ZVAL_NEW_STR(str, zend_string_extend(s, (size_t)offset + 1, 0));
++		ZVAL_NEW_STR(str, zend_string_extend(s, zend_long_to_size(offset) + 1, 0));
+ 		memset(Z_STRVAL_P(str) + old_len, ' ', offset - old_len);
+ 		Z_STRVAL_P(str)[offset+1] = 0;
+ 	} else {
+@@ -3179,7 +3179,7 @@ static zend_always_inline void zend_fetch_dimension_address_read(zval *result, c
+ 		}
+ 		out:
+ 
+-		if (UNEXPECTED(ZSTR_LEN(str) < ((offset < 0) ? -(size_t)offset : ((size_t)offset + 1)))) {
++		if (UNEXPECTED(ZSTR_LEN(str) < ((offset < 0) ? -(zend_ulong)offset : ((zend_ulong)offset + 1)))) {
+ 			if (type != BP_VAR_IS) {
+ 				zend_error(E_WARNING, "Uninitialized string offset " ZEND_LONG_FMT, offset);
+ 				ZVAL_EMPTY_STRING(result);
+@@ -3340,7 +3340,7 @@ static zend_never_inline bool ZEND_FASTCALL zend_isset_dim_slow(const zval *cont
+ 			if (UNEXPECTED(lval < 0)) { /* Handle negative offset */
+ 				lval += (zend_long)Z_STRLEN_P(container);
+ 			}
+-			if (EXPECTED(lval >= 0) && (size_t)lval < Z_STRLEN_P(container)) {
++			if (EXPECTED(lval >= 0) && (zend_ulong)lval < Z_STRLEN_P(container)) {
+ 				return 1;
+ 			} else {
+ 				return 0;
+@@ -3379,7 +3379,7 @@ static zend_never_inline bool ZEND_FASTCALL zend_isempty_dim_slow(const zval *co
+ 			if (UNEXPECTED(lval < 0)) { /* Handle negative offset */
+ 				lval += (zend_long)Z_STRLEN_P(container);
+ 			}
+-			if (EXPECTED(lval >= 0) && (size_t)lval < Z_STRLEN_P(container)) {
++			if (EXPECTED(lval >= 0) && (zend_ulong)lval < Z_STRLEN_P(container)) {
+ 				return (Z_STRVAL_P(container)[lval] == '0');
+ 			} else {
+ 				return 1;
+@@ -4354,12 +4354,31 @@ ZEND_API ZEND_COLD void ZEND_FASTCALL zend_fcall_interrupt(zend_execute_data *ca
  	}
  }
  
@@ -34,7 +74,7 @@ index a5f9d1e8..7460d4d0 100644
  #if ZEND_VM_KIND == ZEND_VM_KIND_TAILCALL
  # define ZEND_VM_KIND_TAILCALL_SAVE_OPLINE() SAVE_OPLINE()
  #else
-@@ -4365,6 +4384,7 @@ ZEND_API ZEND_COLD void ZEND_FASTCALL zend_fcall_interrupt(zend_execute_data *ca
+@@ -4367,6 +4386,7 @@ ZEND_API ZEND_COLD void ZEND_FASTCALL zend_fcall_interrupt(zend_execute_data *ca
  #endif
  
  #define ZEND_VM_LOOP_INTERRUPT_CHECK() do { \
@@ -42,7 +82,7 @@ index a5f9d1e8..7460d4d0 100644
  		if (UNEXPECTED(zend_atomic_bool_load_ex(&EG(vm_interrupt)))) { \
  			ZEND_VM_KIND_TAILCALL_SAVE_OPLINE(); \
  			ZEND_VM_LOOP_INTERRUPT(); \
-@@ -4372,6 +4392,7 @@ ZEND_API ZEND_COLD void ZEND_FASTCALL zend_fcall_interrupt(zend_execute_data *ca
+@@ -4374,6 +4394,7 @@ ZEND_API ZEND_COLD void ZEND_FASTCALL zend_fcall_interrupt(zend_execute_data *ca
  	} while (0)
  
  #define ZEND_VM_FCALL_INTERRUPT_CHECK(call) do { \

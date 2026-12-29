@@ -83,14 +83,15 @@ The CLI and php-cgi have the same extensions. No other can be loaded.
 | Area | Extensions |
 | --- | --- |
 | Core | Core, date, hash, json, pcre, random, Reflection, SPL, standard, Zend OPcache |
-| Text | ctype, iconv, mbstring (no `mb_ereg*`), tokenizer |
-| Data | bcmath, calendar, exif, fileinfo, bz2, filter, lexbor, uri, zip, zlib |
-| XML | dom, libxml, SimpleXML, xml, xmlreader, xmlwriter |
+| Text | ctype, gettext, iconv, mbstring, readline, tokenizer |
+| Data | bcmath, calendar, dba, ds, exif, fileinfo, bz2, filter, gmp, igbinary, lexbor, msgpack, uri, yaml, zip, zlib |
+| XML and HTML | dom, libxml, SimpleXML, soap, tidy, xml, xmlreader, xmlwriter, xsl |
 | Crypto | openssl, sodium |
 | Database | PDO, pdo_mysql, pdo_pgsql, pdo_sqlite, mysqli, mysqlnd, pgsql, redis, sqlite3 |
-| Network | curl |
-| Images and languages | gd (PNG and JPEG), intl |
-| Other | pcntl (no `fork`), Phar, posix, session |
+| Network | curl, ftp, sockets |
+| Images and languages | gd (AVIF, BMP, GIF, JPEG, PNG, WebP and TrueType fonts), intl |
+| Processes | pcntl, posix, shmop, sysvmsg, sysvsem, sysvshm |
+| Other | apcu, ast, pcov (off by default), Phar, session |
 
 These C libraries are linked in:
 
@@ -98,19 +99,22 @@ These C libraries are linked in:
 | --- | --- |
 | zlib | |
 | libxml2 | Threads, modules, HTTP, ICU |
-| SQLite | WAL. Locking uses dot files, SQLite's own WASI mode. |
+| SQLite | On the BSDs, WAL. Loadable extensions. |
 | OpenSSL | Assembly, threads, QUIC, dynamic loading |
 | libpq | Threads, GSSAPI, LDAP, zlib, ICU |
-| libcurl | HTTP/2, IDN, LDAP, SSH, and protocols other than HTTP, FTP, file and WebSocket |
-| ICU | Languages other than English and Japanese: `scripts/icu-filter.json` |
-| libzip | bzip2, LZMA and Zstandard compression |
-| libpng, libjpeg-turbo | Assembly |
+| libcurl | HTTP/3, IDN, LDAP, Kerberos, the public suffix list |
+| ICU | |
+| libzip | |
+| libpng, libjpeg-turbo, libaom, libwebp | Assembly |
+| libaom, libwebp | Threads |
+| FreeType | HarfBuzz, bzip2 |
 | libsodium | Assembly, threads |
 | bzip2 | |
-| phpredis | igbinary, msgpack, compression. It is patched for PHP 8.6. |
+| phpredis | igbinary, msgpack, compression. It is patched for PHP 8.6, and for 64-bit integers. |
 
 > [!NOTE]
-> There is no gmp. bcmath has big numbers too.
+> gmp does not use GMP, which is under the LGPL. It uses LibTomMath, through `compat/gophper_gmp.c`.
+> readline and gettext do not use GNU's libraries either. `compat/` has its own.
 
 ### Versions inside
 
@@ -130,8 +134,30 @@ Every version is pinned in `scripts/env.sh`. This table follows it.
 | libpng | 1.6.58 | gd |
 | libjpeg-turbo | 3.2.0 | gd |
 | ICU | 78.3 | intl |
-| bzip2 | 1.0.8 | bz2 |
+| bzip2 | 1.0.8 | bz2, zip |
+| nghttp2 | 1.72.0 | curl |
+| libssh2 | 1.11.1 | curl |
+| Brotli | 1.2.1 | curl |
+| Zstandard | 1.6.0 | curl, zip |
+| XZ Utils | 5.8.5 | zip |
+| Argon2 | 20190702 | `password_hash()` |
+| libwebp | 1.6.0 | gd |
+| FreeType | 2.15.0 | gd |
+| libaom | 3.15.3 | gd |
+| libavif | 1.4.2 | gd |
+| Oniguruma | 6.9.10 | mbstring |
+| libxslt | 1.1.45 | xsl |
+| HTML Tidy | 5.8.0 | tidy |
+| LibTomMath | 1.3.0 | gmp |
+| LibYAML | 0.2.4 | yaml |
 | phpredis | 6.3.0 | redis |
+| APCu | 5.2.0 | apcu |
+| php-ast | 1.1.4 | ast |
+| ext-ds | 2.0.0 | ds |
+| igbinary | 3.2.16 | igbinary |
+| msgpack-php | 3.0.1 | msgpack |
+| PCOV | Commit 3795c08 | pcov |
+| pecl-yaml | 2.3.0 | yaml |
 | Mozilla's CA certificates | 2026-10-20 | `ssl/cert.pem` |
 | wasi-sdk | 34.0 | The toolchain |
 | binaryen | 133 | The toolchain |
@@ -142,7 +168,7 @@ Every version is pinned in `scripts/env.sh`. This table follows it.
 | Area | Behavior |
 | --- | --- |
 | `PHP_OS` | `WASI` |
-| Fibers | `Fiber::start()` throws. WASI cannot switch stacks. |
+| Fibers | Work. The host switches the stacks, since wasm code cannot. |
 | Processes | `proc_open()`, `exec()`, `popen()` and the rest work. The host starts the child with Go's `os/exec`. |
 | Users, groups, permissions and locks | The host's. `posix_getuid()`, `fileperms()`, `chmod()` and `flock()` ask the host. |
 | Signals | The host passes them in. `pcntl_signal()` handlers, `pcntl_alarm()` and masks work. `max_execution_time` uses the host's timer. |
@@ -225,12 +251,11 @@ Two directories hold every difference from php-src.
 
 | Patch | What it changes |
 | --- | --- |
-| `0001-configure-wasi.patch` | configure builds without fibers, and reports `PHP_OS` as `WASI` |
-| `0002-zend-fibers-unsupported-on-wasi.patch` | `Fiber::start()` throws instead of switching stacks |
+| `0001-configure-wasi.patch` | configure leaves the switching of fibers to `compat/`, and reports `PHP_OS` as `WASI` |
+| `0002-zend-fibers-through-go-host.patch` | A fiber's stack is a plain block, and the host hears when it ends |
 | `0003-zend-alloc-aligned-alloc-on-wasi.patch` | Zend's allocator uses `aligned_alloc()`. WASI's emulated `mmap` cannot align or partially unmap. |
 | `0004-zend-timeout-through-go-host.patch` | The execution timer goes to the host. WASI has no signals. |
 | `0005-random-from-wasi-random-get.patch` | `random_bytes()` uses WASI's `random_get` |
-| `0006-getrusage-fields-on-wasi.patch` | `getrusage()` reports only the CPU times, as WASI's `struct rusage` has no more |
 | `0007-standard-functions-on-wasi.patch` | configure enables `fnmatch()` and the DNS functions, which wasi-libc or compat/ have |
 | `0008-zend-signals-through-go-host.patch` | Zend's interrupt check takes the signals the host marked pending |
 | `0010-extensions-from-go-host.patch` | Registers the PHP extensions the host writes in Go, after the built-in ones start |
@@ -240,6 +265,39 @@ Two directories hold every difference from php-src.
 | `0014-yield-to-the-go-scheduler.patch` | The interrupt check calls the host's `yield` every 65536 times. Go cannot preempt the translated code. |
 | `0015-stack-limit-on-wasi.patch` | PHP's stack limit knows WASI's stack, so endless recursion is an `Error` |
 | `0016-extension-lines-for-built-in-extensions.patch` | A line such as `extension=intl` does nothing, as intl is built in |
+| `0017-64-bit-integers.patch` | PHP's `int` has 64 bits, as on any other server. WebAssembly has 64-bit registers, but C's `long` has 32 bits. |
+| `0018-64-bit-integers-in-dates.patch` | The same in the date library |
+| `0019-64-bit-integers-in-filters.patch` | `FILTER_VALIDATE_INT` reads 64 bits |
+| `0020-curl-size-delivered.patch` | Fixes `CURLINFO_SIZE_DELIVERED`, which wrote 8 bytes into a C `long` |
+| `0021-lengths-in-strings.patch` | String functions take a length or an offset above 4 GB, which C's 32-bit `size_t` cannot hold. `substr($s, 0, 2**32 + 1)` is the whole string, not one byte. |
+| `0022-lengths-in-mbstring.patch` | The same in mbstring |
+| `0023-lengths-in-iconv.patch` | The same in iconv |
+| `0024-lengths-in-files.patch` | The same in `fread()`, `fgets()` and `file_get_contents()` |
+| `0025-lengths-in-streams.patch` | The same in the `stream_*` functions |
+| `0026-lengths-in-memory-streams.patch` | The same for seeking in `php://memory` |
+| `0027-lengths-in-number-format.patch` | The same for the decimals of `number_format()` |
+| `0028-lengths-in-random-bytes.patch` | The same in `random_bytes()` |
+| `0029-lengths-in-randomizer.patch` | The same in `Random\Randomizer` |
+| `0030-lengths-in-spl-files.patch` | The same in `SplFileObject` |
+| `0031-lengths-in-spl-fixed-arrays.patch` | The same for the size of an `SplFixedArray` |
+| `0032-fiber-stacks-on-wasi.patch` | A fiber's stack is 512 KB, without a guard page |
+| `0033-shmop-through-go-host.patch` | shmop reads and writes a segment in the host |
+| `0034-sysvshm-copy-of-the-segment.patch` | A sysvshm segment has the layout of a 64-bit PHP |
+| `0035-sysvshm-through-go-host.patch` | sysvshm works on a copy of the segment, and writes its changes back to the host |
+| `0036-sysvsem-timeouts.patch` | A script that waits for a semaphore still ends at its timeout |
+| `0037-sysvmsg-64-bit-types.patch` | Message types and sizes have 64 bits |
+| `0038-fork.patch` | `pcntl_fork()` calls `compat/gophper_fork.c` |
+| `0040-64-bit-integers-for-gmp.patch` | gmp passes PHP's 64-bit integers to `compat/include/gmp.h` |
+| `0041-64-bit-limits-in-gmp.patch` | The same for the limits it checks |
+| `0042-shutdown-numbers-in-sockets.patch` | `socket_shutdown()` takes 0, 1 and 2, as PHP documents. wasi-libc has other numbers. |
+| `0043-lengths-in-sqlite3-blobs.patch` | Seeking in a blob of sqlite3 takes 64-bit offsets |
+| `0044-lengths-in-pdo-sqlite-blobs.patch` | The same in pdo_sqlite |
+| `0045-lengths-in-posix-messages.patch` | posix prints the right limits for a process ID in its errors |
+
+### scripts/ext/
+
+The extensions from PECL and phpredis are built like PHP's own.
+`NAME.pl` changes the sources of one, and `NAME-config.pl` its `config.m4`.
 
 ### scripts/stackguard
 
@@ -253,14 +311,23 @@ C code for what wasi-libc lacks. It is linked into PHP.
 
 | File | What it provides |
 | --- | --- |
-| `gophper_compat.c`, `include/` | Small POSIX pieces: `mkstemp`, `tmpfile`, `syslog` to stderr, uid 0. `fork` fails. `tzset` does nothing, since PHP has its own time zones. |
+| `gophper_compat.c`, `include/` | Small POSIX pieces: `mkstemp`, `tmpfile`, `syslog` to stderr, `umask`, file modes, process IDs. `tzset` does nothing, since PHP has its own time zones. |
 | `include/sys/socket.h` | Declares `socket()` and the rest, which wasi-libc hides, so that a library's configure finds them |
 | `gophper_net.c` | Sockets, `socketpair` and DNS through the host. It takes over `read`, `poll` and the rest for socket and pipe fds. |
 | `gophper_fd.c` | `dup`, `dup2` and `F_DUPFD`. WASI cannot duplicate an fd, so a duplicate is an alias. It also remembers the path of each open file, for child processes. |
 | `gophper_dns.c`, `include/resolv.h` | `res_search` through the host, and `dn_expand`, for `dns_get_record()` |
-| `gophper_sys.c`, `include/sys/resource.h` | Users and groups, file permissions and owners, `flock`, the host name, and resource limits, through the host |
+| `gophper_sys.c`, `include/sys/resource.h` | Users and groups, file permissions and owners, `flock`, the host name, the load averages, and resource limits, through the host |
+| `gophper_iconv.c`, `gophper_iconv_tables.h` | `iconv()` as glibc has it: `//IGNORE`, `//TRANSLIT`, more encodings, and an error for a character the target lacks |
+| `gophper_fiber.c` | Switches fibers through the host |
+| `gophper_fork.c` | `pcntl_fork()`. The host copies the memory, and the child goes on from PHP's own stack. |
+| `gophper_ipc.c`, `include/sys/{ipc,shm,sem,msg}.h` | System V shared memory, semaphores and message queues, through the host |
+| `gophper_sqlite.c` | Record locks, and the shared memory of SQLite's WAL mode |
+| `gophper_locale.c` | Locales for `setlocale()`, from ICU's data |
+| `gophper_gettext.c`, `include/libintl.h` | `gettext()`, as glibc has it |
+| `gophper_readline.c`, `include/readline/` | A line editor with GNU readline's interface |
+| `gophper_gmp.c`, `include/gmp.h` | The functions of GMP that PHP calls, on LibTomMath |
 | `gophper_signal.c` | Signal handlers, masks, `sigwaitinfo` and `alarm`. The host delivers signals by interrupting the VM. |
-| `gophper_proc.c`, `include/spawn.h` | `posix_spawn`, `waitpid`, `kill`, `pipe` and `popen`, through the host |
+| `gophper_proc.c`, `include/spawn.h` | `posix_spawn`, `waitpid`, `wait4`, `waitid`, `kill`, `pipe` and `popen`, through the host |
 | `gophper_dl.c` | `dlopen` and friends, which always fail |
 | `gophper_main.c` | `main()`, which starts the CLI or php-cgi |
 | `gophper_ext*.c` | PHP extensions written in Go, on the host |
@@ -294,13 +361,41 @@ The ElePHPant was designed by Vincent Pontier.
 | libsodium | sodium | ISC | `libsodium.txt` |
 | libzip | zip | BSD 3-Clause | `libzip.txt` |
 | libgd | gd | gd (BSD-style) | `libgd.txt` |
+| Arcs from cairo, in libgd | gd | MPL 1.1 | `mpl-1.1.txt` |
 | libpng | gd | libpng | `libpng.txt` |
 | libjpeg-turbo | gd | IJG, BSD 3-Clause, zlib | `libjpeg-turbo.txt` |
 | ICU | intl and its data | Unicode | `icu.txt` |
 | bzip2 | bz2 | bzip2 (BSD-style) | `bzip2.txt` |
 | phpredis | redis | PHP License 3.01 | `phpredis.txt` |
+| APCu | apcu | PHP License 3.01 | `apcu.txt` |
+| php-ast | ast | BSD 3-Clause | `ast.txt` |
+| ext-ds | ds | MIT | `ds.txt` |
+| igbinary | igbinary | BSD 3-Clause | `igbinary.txt` |
+| msgpack-php | msgpack | BSD 3-Clause | `msgpack.txt` |
+| PCOV | pcov | PHP License 3.01 | `pcov.txt` |
+| pecl-yaml | yaml | MIT | `yaml.txt` |
+| LibYAML | yaml | MIT | `libyaml.txt` |
+| LibTomMath | gmp | Unlicense | `libtommath.txt` |
+| nghttp2, libssh2 | curl | MIT, BSD 3-Clause | `nghttp2.txt`, `libssh2.txt` |
+| Brotli, Zstandard | curl, zip, redis | MIT, BSD 3-Clause | `brotli.txt`, `zstd.txt` |
+| XZ Utils (liblzma) | zip | 0BSD | `xz.txt` |
+| Argon2 | `password_hash()` | CC0 or Apache 2.0 | `argon2.txt` |
+| libwebp | gd | BSD 3-Clause | `libwebp.txt` |
+| libavif, libaom | gd | BSD 2-Clause | `libavif.txt`, `libaom.txt` |
+| FreeType | gd | FreeType License | `freetype.txt` |
+| Oniguruma | mbstring | BSD 2-Clause | `oniguruma.txt` |
+| libxslt | xsl | MIT | `libxslt.txt` |
+| HTML Tidy | tidy | W3C (MIT-style) | `tidy.txt` |
+| libmbfl, in PHP | mbstring | LGPL 2.1 | `lgpl-2.1.txt` |
+| libbcmath, in PHP | bcmath | LGPL 2.1 | `lgpl-2.1.txt` |
+| Lexbor, in PHP | dom, uri | Apache 2.0 | `lexbor.txt` |
+| uriparser, in PHP | uri | BSD 3-Clause | `uriparser.txt` |
+| timelib, in PHP | date | MIT | `timelib.txt` |
+| libmagic, in PHP | fileinfo | BSD 2-Clause | `libmagic.txt` |
+| libavifinfo, in PHP | `getimagesize()` | BSD 2-Clause | `libavifinfo.txt` |
 
 gd is based in part on the work of the Independent JPEG Group.
+Portions of this software are copyright © The FreeType Project (<https://freetype.org>). All rights reserved.
 
 > [!IMPORTANT]
 > PHP's own mbstring and bcmath contain two libraries under the LGPL 2.1.

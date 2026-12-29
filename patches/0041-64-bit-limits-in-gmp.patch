@@ -1,0 +1,97 @@
+diff --git a/ext/gmp/gmp.c b/ext/gmp/gmp.c
+index 4a81026d..88671662 100644
+--- a/ext/gmp/gmp.c
++++ b/ext/gmp/gmp.c
+@@ -17,6 +17,7 @@
+ #endif
+ 
+ #include "php.h"
++/* GOPHPER: the limits are those of gmp_ulong, which is wider than a C long. */
+ #include "php_gmp.h"
+ #include "php_gmp_int.h"
+ #include "ext/standard/info.h"
+@@ -329,8 +330,8 @@ typedef void (*gmp_binary_ui_op_t)(mpz_ptr, mpz_srcptr, gmp_ulong);
+ 
+ static void gmp_shift_operator_range_error(uint8_t opcode) {
+ 	zend_throw_error(
+-		zend_ce_value_error, "%s must be between 0 and %lu",
+-		opcode == ZEND_POW ? "Exponent" : "Shift", ULONG_MAX
++		zend_ce_value_error, "%s must be between 0 and " ZEND_ULONG_FMT,
++		opcode == ZEND_POW ? "Exponent" : "Shift", ZEND_ULONG_MAX
+ 	);
+ }
+ 
+@@ -371,7 +372,7 @@ static zend_result shift_operator_helper(gmp_binary_ui_op_t op, zval *return_val
+ 	}
+ 
+ 	if (!have_shift_ui) {
+-		if (shift < 0 || shift > ULONG_MAX) {
++		if (shift < 0 || shift > ZEND_ULONG_MAX) {
+ 			gmp_shift_operator_range_error(opcode);
+ 			return FAILURE;
+ 		}
+@@ -1144,7 +1145,7 @@ ZEND_FUNCTION(gmp_fact)
+ 	ZEND_PARSE_PARAMETERS_END();
+ 
+ 	if (!mpz_fits_ulong_p(gmpnum)) {
+-		zend_argument_value_error(1, "must be between 0 and %lu", ULONG_MAX);
++		zend_argument_value_error(1, "must be between 0 and " ZEND_ULONG_FMT, ZEND_ULONG_MAX);
+ 		RETURN_THROWS();
+ 	}
+ 
+@@ -1165,8 +1166,8 @@ ZEND_FUNCTION(gmp_binomial)
+ 		Z_PARAM_LONG(k)
+ 	ZEND_PARSE_PARAMETERS_END();
+ 
+-	if (k < 0 || k > ULONG_MAX) {
+-		zend_argument_value_error(2, "must be between 0 and %lu", ULONG_MAX);
++	if (k < 0 || k > ZEND_ULONG_MAX) {
++		zend_argument_value_error(2, "must be between 0 and " ZEND_ULONG_FMT, ZEND_ULONG_MAX);
+ 		RETURN_THROWS();
+ 	}
+ 
+@@ -1187,8 +1188,8 @@ ZEND_FUNCTION(gmp_pow)
+ 		Z_PARAM_LONG(exp)
+ 	ZEND_PARSE_PARAMETERS_END();
+ 
+-	if (exp < 0 || exp > ULONG_MAX) {
+-		zend_argument_value_error(2, "must be between 0 and %lu", ULONG_MAX);
++	if (exp < 0 || exp > ZEND_ULONG_MAX) {
++		zend_argument_value_error(2, "must be between 0 and " ZEND_ULONG_FMT, ZEND_ULONG_MAX);
+ 		RETURN_THROWS();
+ 	}
+ 
+@@ -1310,8 +1311,8 @@ ZEND_FUNCTION(gmp_root)
+ 		Z_PARAM_LONG(nth)
+ 	ZEND_PARSE_PARAMETERS_END();
+ 
+-	if (nth <= 0 || nth > ULONG_MAX) {
+-		zend_argument_value_error(2, "must be between 1 and %lu", ULONG_MAX);
++	if (nth <= 0 || nth > ZEND_ULONG_MAX) {
++		zend_argument_value_error(2, "must be between 1 and " ZEND_ULONG_FMT, ZEND_ULONG_MAX);
+ 		RETURN_THROWS();
+ 	}
+ 
+@@ -1337,8 +1338,8 @@ ZEND_FUNCTION(gmp_rootrem)
+ 		Z_PARAM_LONG(nth)
+ 	ZEND_PARSE_PARAMETERS_END();
+ 
+-	if (nth <= 0 || nth > ULONG_MAX) {
+-		zend_argument_value_error(2, "must be between 1 and %lu", ULONG_MAX);
++	if (nth <= 0 || nth > ZEND_ULONG_MAX) {
++		zend_argument_value_error(2, "must be between 1 and " ZEND_ULONG_FMT, ZEND_ULONG_MAX);
+ 		RETURN_THROWS();
+ 	}
+ 
+@@ -1531,9 +1532,9 @@ static void gmp_init_random(void)
+ 		/* Initialize */
+ 		gmp_randinit_mt(GMPG(rand_state));
+ 		/* Seed */
+-		unsigned long int seed = 0;
++		gmp_ulong seed = 0;
+ 		if (php_random_bytes_silent(&seed, sizeof(seed)) == FAILURE) {
+-			seed = (unsigned long int)php_random_generate_fallback_seed();
++			seed = (gmp_ulong)php_random_generate_fallback_seed();
+ 		}
+ 		gmp_randseed_ui(GMPG(rand_state), seed);
+ 

@@ -1,0 +1,23 @@
+diff --git a/ext/sockets/sockets.c b/ext/sockets/sockets.c
+index 6776ae4e..3cd5dd31 100644
+--- a/ext/sockets/sockets.c
++++ b/ext/sockets/sockets.c
+@@ -79,6 +79,18 @@
+ #include "sockaddr_conv.h"
+ #include "multicast.h"
+ #include "sendrecvmsg.h"
++#ifdef __wasi__
++/* GOPHPER: PHP documents 0, 1 and 2 for socket_shutdown(), and scripts pass
++ * them as numbers. wasi-libc has 1, 2 and 3. */
++# undef SHUT_RD
++# undef SHUT_WR
++# undef SHUT_RDWR
++# define SHUT_RD 0
++# define SHUT_WR 1
++# define SHUT_RDWR 2
++# define shutdown(fd, how) shutdown(fd, (how) + 1)
++#endif
++
+ #include "sockets_arginfo.h"
+ 
+ ZEND_DECLARE_MODULE_GLOBALS(sockets)

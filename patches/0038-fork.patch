@@ -1,0 +1,27 @@
+diff --git a/ext/pcntl/pcntl.c b/ext/pcntl/pcntl.c
+index 933e9c4d..2f54d936 100644
+--- a/ext/pcntl/pcntl.c
++++ b/ext/pcntl/pcntl.c
+@@ -265,16 +265,21 @@ PHP_MINFO_FUNCTION(pcntl)
+ }
+ 
+ /* {{{ Forks the currently running process following the same behavior as the UNIX fork() system call*/
++pid_t gophper_fork(void);
++
+ PHP_FUNCTION(pcntl_fork)
+ {
+ 	pid_t id;
+ 
+ 	ZEND_PARSE_PARAMETERS_NONE();
+ 
+-	id = fork();
++	/* GOPHPER: compat/gophper_fork.c. It has warned of ENOTSUP. */
++	id = gophper_fork();
+ 	if (id == -1) {
+ 		PCNTL_G(last_error) = errno;
+ 		switch (errno) {
++			case ENOTSUP:
++				break;
+ 			case EAGAIN:
+ 				php_error_docref(NULL, E_WARNING, "Error %d: Reached the maximum limit of number of processes", errno);
+ 				break;

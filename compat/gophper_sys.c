@@ -39,6 +39,7 @@ GOPHPER_IMPORT("user_get") int32_t host_user_get(int32_t kind, int32_t id, const
 GOPHPER_IMPORT("file_lock") int32_t host_file_lock(int32_t fd, const char *path, int32_t path_len, int32_t op);
 GOPHPER_IMPORT("file_unlock") int32_t host_file_unlock(int32_t fd);
 GOPHPER_IMPORT("host_name") int32_t host_host_name(char *out, int32_t cap);
+GOPHPER_IMPORT("load_average") int32_t host_load_average(double *out);
 GOPHPER_IMPORT("path_stat") int32_t host_path_stat(const char *path, int32_t path_len, int32_t follow, uint32_t *out);
 GOPHPER_IMPORT("path_access") int32_t host_path_access(const char *path, int32_t path_len, int32_t mode);
 GOPHPER_IMPORT("path_chmod") int32_t host_path_chmod(const char *path, int32_t path_len, int32_t mode);
@@ -50,6 +51,20 @@ int __real_uname(struct utsname *);
 int __real_stat(const char *__restrict, struct stat *__restrict);
 int __real_lstat(const char *__restrict, struct stat *__restrict);
 int __real_access(const char *, int);
+
+/* The load averages of 1, 5 and 15 minutes. Windows has none. */
+int getloadavg(double loadavg[], int nelem)
+{
+	double all[3];
+	int32_t n = host_load_average(all);
+	if (n < 0) {
+		errno = -n;
+		return -1;
+	}
+	nelem = nelem < 0 ? 0 : nelem > 3 ? 3 : nelem;
+	memcpy(loadavg, all, (size_t) nelem * sizeof *all);
+	return nelem;
+}
 
 /* Users and groups */
 

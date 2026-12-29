@@ -10,6 +10,7 @@ import (
 	"embed"
 	"io/fs"
 
+	"github.com/mpyw/gophper-wasm/internal/icudata"
 	"github.com/mpyw/gophper-wasm/php/base"
 )
 
@@ -17,7 +18,7 @@ import (
 // host functions it imports, the globals it exports, and the constants both
 // sides share. ABI.md lists them. It changes whenever any of them does, and
 // the host refuses another ABIVersion.
-const ABIVersion = 4
+const ABIVersion = 5
 
 // Flags are the addresses, in the memory of a PHP, of the variables through
 // which the host interrupts it. ABI.md says what to write there.
@@ -41,12 +42,12 @@ var SSL fs.FS = mustSub(sslFiles, "ssl")
 //go:embed ssl/openssl.cnf ssl/cert.pem
 var sslFiles embed.FS
 
-// ICU holds ICU's locale data, which intl reads. The host mounts it at
-// /etc/gophper/icu.
-var ICU fs.FS = mustSub(icuFiles, "icu")
+// ICU holds ICU's data for every locale, which intl reads. The host mounts it
+// at /etc/gophper/icu.
+var ICU = icudata.FS(icuData)
 
-//go:embed icu/*.dat
-var icuFiles embed.FS
+//go:embed icu/icu.zip
+var icuData string
 
 // Licenses holds the license of each component of PHP, as <component>.txt.
 // Whoever distributes a program with it must pass these on. README.md lists

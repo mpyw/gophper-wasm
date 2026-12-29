@@ -1,8 +1,8 @@
 diff --git a/configure.ac b/configure.ac
-index 41bbb6a7..69337333 100644
+index 5e37889b..0e49452b 100644
 --- a/configure.ac
 +++ b/configure.ac
-@@ -1310,6 +1310,9 @@ AS_VAR_IF([php_cv_have_shadow_stack_syscall], [yes],
+@@ -1327,6 +1327,9 @@ AS_VAR_IF([php_cv_have_shadow_stack_syscall], [yes],
    [fiber_asm_cflag="-DSHADOW_STACK_SYSCALL=1"],
    [fiber_asm_cflag="-DSHADOW_STACK_SYSCALL=0"])
  
@@ -12,20 +12,20 @@ index 41bbb6a7..69337333 100644
  if test "$fiber_asm" = 'yes'; then
    AC_MSG_CHECKING([for fiber switching context])
    PHP_ADD_SOURCES([Zend/asm],
-@@ -1321,7 +1324,11 @@ else
+@@ -1338,7 +1341,11 @@ else
    AC_CHECK_HEADER([ucontext.h],
      [AC_DEFINE([ZEND_FIBER_UCONTEXT], [1],
        [Define to 1 if Zend fiber uses ucontext instead of boost context.])],
 -    [AC_MSG_FAILURE([fibers not available on this platform])])
-+    dnl GOPHPER: build without fibers on WASI instead of failing.
++    dnl GOPHPER: on WASI, the Go host switches the stacks.
 +    [AS_CASE([$host_os],
-+      [wasi*], [AC_DEFINE([ZEND_FIBER_UNSUPPORTED], [1],
-+        [Define to 1 if the platform has no way to switch fiber contexts.])],
++      [wasi*], [AC_DEFINE([ZEND_FIBER_GOPHPER], [1],
++        [Define to 1 if compat/gophper_fiber.c switches fiber contexts.])],
 +      [AC_MSG_FAILURE([fibers not available on this platform])])])
  fi
  
  ZEND_INIT
-@@ -1444,7 +1451,8 @@ AC_ARG_VAR([PHP_UNAME],
+@@ -1461,7 +1468,8 @@ AC_ARG_VAR([PHP_UNAME],
  AS_VAR_IF([PHP_UNAME],, [PHP_UNAME=$(uname -a | xargs)])
  AC_DEFINE_UNQUOTED([PHP_UNAME], ["$PHP_UNAME"], [The 'uname -a' output.])
  

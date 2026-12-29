@@ -1,0 +1,22 @@
+diff --git a/ext/spl/spl_directory.c b/ext/spl/spl_directory.c
+index c5dc56d4..0750caa2 100644
+--- a/ext/spl/spl_directory.c
++++ b/ext/spl/spl_directory.c
+@@ -2545,7 +2545,7 @@ PHP_METHOD(SplFileObject, fwrite)
+ 
+ 	if (!length_is_null) {
+ 		if (length >= 0) {
+-			str_len = MIN((size_t)length, str_len);
++			str_len = MIN((zend_ulong)length, str_len);
+ 		} else {
+ 			/* Negative length given, nothing to write */
+ 			str_len = 0;
+@@ -2579,7 +2579,7 @@ PHP_METHOD(SplFileObject, fread)
+ 		RETURN_THROWS();
+ 	}
+ 
+-	str = php_stream_read_to_str(intern->u.file.stream, length);
++	str = php_stream_read_to_str(intern->u.file.stream, zend_long_to_size(length));	/* GOPHPER: it may be above SIZE_MAX */
+ 	if (!str) {
+ 		RETURN_FALSE;
+ 	}

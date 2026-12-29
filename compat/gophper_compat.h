@@ -53,6 +53,10 @@ mode_t umask(mode_t);
 /* Time: wasi-libc's C library time is always UTC. PHP keeps its own tz database. */
 void tzset(void);
 
+/* wasi-libc has none, and PHP then takes an empty path. */
+#undef P_tmpdir
+#define P_tmpdir "/tmp"
+
 /* Processes. */
 pid_t getppid(void);
 int getdtablesize(void);
@@ -60,6 +64,7 @@ FILE *popen(const char *, const char *);
 FILE *tmpfile(void);
 int pclose(FILE *);
 int mkstemp(char *);
+void setproctitle(const char *fmt, ...);
 char *mktemp(char *);
 pid_t fork(void);
 int kill(pid_t, int);
@@ -94,11 +99,16 @@ typedef struct {
 	pid_t si_pid;
 	uid_t si_uid;
 	int si_status;
+	long si_utime, si_stime;
 	void *si_addr;
 	long si_band;
 	int si_fd;
 	union sigval si_value;
 } siginfo_t;
+/* PHP asks with #ifdef whether the fields are there. */
+#define si_utime si_utime
+#define si_stime si_stime
+int waitid(int, id_t, siginfo_t *, int); /* gophper_proc.c */
 struct sigaction {
 	union {
 		void (*sa_handler)(int);
@@ -169,6 +179,7 @@ int pause(void);
 #define WIFEXITED(s) (!WTERMSIG(s))
 #define WIFSTOPPED(s) ((short)((((s)&0xffff)*0x10001U)>>8) > 0x7f00)
 #define WIFSIGNALED(s) (((s)&0xffff)-1U < 0xffu)
+#define WIFCONTINUED(s) ((s) == 0xffff)
 #endif
 
 #ifdef __wasip1__

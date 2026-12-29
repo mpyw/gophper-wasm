@@ -1,0 +1,17 @@
+diff --git a/ext/posix/posix.c b/ext/posix/posix.c
+index f6da93bf..8c824b03 100644
+--- a/ext/posix/posix.c
++++ b/ext/posix/posix.c
+@@ -47,8 +47,10 @@
+ #define POSIX_PID_MIN LONG_MIN
+ #define POSIX_PID_MAX LONG_MAX
+ #else
+-#define POSIX_PID_MIN INT_MIN
+-#define POSIX_PID_MAX INT_MAX
++/* GOPHPER: the error message prints them as a zend_long, which is longer than
++ * int's word here. */
++#define POSIX_PID_MIN ((zend_long) INT_MIN)
++#define POSIX_PID_MAX ((zend_long) INT_MAX)
+ #endif
+ 
+ #include "posix_arginfo.h"

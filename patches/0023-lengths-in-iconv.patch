@@ -1,0 +1,22 @@
+diff --git a/ext/iconv/iconv.c b/ext/iconv/iconv.c
+index 98cac27a..3c4b533b 100644
+--- a/ext/iconv/iconv.c
++++ b/ext/iconv/iconv.c
+@@ -676,7 +676,7 @@ static php_iconv_err_t _php_iconv_substr(smart_str *pretval,
+ 		if ((offset += total_len) < 0) {
+ 			offset = 0;
+ 		}
+-	} else if ((size_t)offset > total_len) {
++	} else if ((zend_ulong)offset > total_len) { /* GOPHPER: an int may be above SIZE_MAX, here and below. */
+ 		offset = total_len;
+ 	}
+ 
+@@ -684,7 +684,7 @@ static php_iconv_err_t _php_iconv_substr(smart_str *pretval,
+ 		if ((len += (total_len - offset)) < 0) {
+ 			len = 0;
+ 		}
+-	} else if ((size_t)len > total_len) {
++	} else if ((zend_ulong)len > total_len) {
+ 		len = total_len;
+ 	}
+ 
