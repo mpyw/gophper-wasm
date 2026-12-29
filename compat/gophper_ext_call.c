@@ -20,8 +20,8 @@ static int32_t call_depth;
  * case is an object of the request, so they last one request. */
 static HashTable *default_cache;
 
-/* A callback called exit(). It goes on once the Go function has returned,
- * whatever it returns. */
+/* The callback that ran last called exit(). converse takes it for its call,
+ * and exit() goes on once that Go function has returned, whatever it returns. */
 static bool exit_pending;
 
 /* How much memory PHP uses when Go next looks for values it can give back. */
@@ -290,28 +290,36 @@ static void finish(zend_execute_data *execute_data, const gophper_func *def, zva
 		return;
 	}
 	const zend_function *f = EX(func);
-	uint32_t refs = gophper_read_u32(r);
-	for (uint32_t i = 0; i < refs; i++) {
-		uint32_t n = gophper_read_u32(r);
-		zval val;
-		if (!gophper_decode(r, &val)) {
-			return;
+	/* Everything is read before anything is assigned. A destructor of the old
+	 * value may call Go, which then forgets what this message names. */
+	uint32_t refs = gophper_read_u32(r), got = 0;
+	struct ref { uint32_t arg; zval val; } *list = refs ? safe_emalloc(refs, sizeof *list, 0) : NULL;
+	for (; got < refs; got++) {
+		list[got].arg = gophper_read_u32(r);
+		if (!gophper_decode(r, &list[got].val)) {
+			break;
 		}
-		zval *arg = n < ZEND_NUM_ARGS() ? ZEND_CALL_ARG(execute_data, n + 1) : NULL;
-		if (arg && Z_ISREF_P(arg)) {
-			zend_try_assign_typed_ref_zval(Z_REF_P(arg), &val);
+	}
+	if (got == refs) {
+		if (def->flags & GOPHPER_FN_BINDS) {
+			bind_result(execute_data, r);
 		} else {
-			zval_ptr_dtor(&val);
-		}
-		if (EG(exception)) {
-			return;
+			gophper_decode(r, return_value);
 		}
 	}
-	if (def->flags & GOPHPER_FN_BINDS) {
-		bind_result(execute_data, r);
-		return;
+	for (uint32_t i = 0; i < got; i++) {
+		uint32_t n = list[i].arg;
+		zval *arg = n < ZEND_NUM_ARGS() ? ZEND_CALL_ARG(execute_data, n + 1) : NULL;
+		if (!EG(exception) && arg && Z_ISREF_P(arg)) {
+			zend_try_assign_typed_ref_zval(Z_REF_P(arg), &list[i].val);
+		} else {
+			zval_ptr_dtor(&list[i].val);
+		}
 	}
-	if (!gophper_decode(r, return_value)) {
+	if (list) {
+		efree(list);
+	}
+	if (EG(exception) || (def->flags & GOPHPER_FN_BINDS)) {
 		return;
 	}
 	if (!(f->common.fn_flags & ZEND_ACC_HAS_RETURN_TYPE)) {
@@ -378,9 +386,10 @@ static void collect(void)
  *
  * A bailout must not leave the Go function waiting. It gets 'E' for this
  * request and any more, and the bailout goes on once it has returned. */
-static char *converse(int32_t first, int32_t depth, gophper_reader *out, uint8_t *out_kind)
+static char *converse(int32_t first, int32_t depth, gophper_reader *out, uint8_t *out_kind, bool *out_exiting)
 {
 	volatile int32_t n = first;
+	volatile bool exiting = false;
 	volatile bool bail = false;
 	char *volatile last = NULL;
 	gophper_reader r = {0};
@@ -397,7 +406,7 @@ static char *converse(int32_t first, int32_t depth, gophper_reader *out, uint8_t
 				gophper_oom();
 				if (request) {
 					zend_clear_exception();
-					gophper_exit_later();
+					exiting = true;
 					n = host_fn_resume(depth + 1, "E", 1);
 					continue;
 				}
@@ -422,6 +431,11 @@ static char *converse(int32_t first, int32_t depth, gophper_reader *out, uint8_t
 			smart_str reply = {0};
 			call_depth = depth + 1;
 			gophper_serve(&r, &reply);
+			if (exit_pending) {
+				/* Destructors may call Go before this call is over. */
+				exit_pending = false;
+				exiting = true;
+			}
 			give_back(buf + 1);
 			efree(buf);
 			collect();
@@ -441,6 +455,7 @@ static char *converse(int32_t first, int32_t depth, gophper_reader *out, uint8_t
 	}
 	*out = r;
 	*out_kind = kind;
+	*out_exiting = exiting;
 	return last;
 }
 
@@ -449,10 +464,9 @@ void gophper_exit_later(void)
 	exit_pending = true;
 }
 
-static void leave(void)
+static void leave(bool exiting)
 {
-	if (exit_pending) {
-		exit_pending = false;
+	if (exiting) {
 		if (EG(exception)) {
 			zend_clear_exception();
 		}
@@ -506,7 +520,8 @@ bool gophper_host_call(int32_t id, smart_str *s, zval *out)
 	smart_str_free(s);
 	gophper_reader r;
 	uint8_t kind;
-	char *buf = converse(n, depth, &r, &kind);
+	bool exiting;
+	char *buf = converse(n, depth, &r, &kind, &exiting);
 	ZVAL_NULL(out);
 	if (kind == 'r') {
 		gophper_read_u32(&r);
@@ -516,7 +531,7 @@ bool gophper_host_call(int32_t id, smart_str *s, zval *out)
 	}
 	give_back(buf + 1);
 	efree(buf);
-	leave();
+	leave(exiting);
 	bool ok = !EG(exception);
 	resume_exception(waiting, opline);
 	return ok;
@@ -546,11 +561,12 @@ ZEND_FUNCTION(gophper_call)
 
 	gophper_reader r;
 	uint8_t kind;
-	char *buf = converse(n, depth, &r, &kind);
+	bool exiting;
+	char *buf = converse(n, depth, &r, &kind, &exiting);
 	finish(execute_data, def, return_value, kind, &r);
 	give_back(buf + 1);
 	efree(buf);
-	leave();
+	leave(exiting);
 	if (EG(exception)) {
 		zval_ptr_dtor(return_value);
 		ZVAL_NULL(return_value);

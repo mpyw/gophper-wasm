@@ -108,7 +108,8 @@ static zend_object *go_clone(zend_object *old)
 static HashTable *go_properties(zend_object *obj, zend_prop_purpose purpose)
 {
 	bool ready = gophper_go_handle(obj, NULL);
-	if (ready && purpose != ZEND_PROP_PURPOSE_DEBUG && purpose != ZEND_PROP_PURPOSE_ARRAY_CAST) {
+	if ((purpose == ZEND_PROP_PURPOSE_DEBUG && obj->ce->__debugInfo)
+	 || (ready && purpose != ZEND_PROP_PURPOSE_DEBUG && purpose != ZEND_PROP_PURPOSE_ARRAY_CAST)) {
 		return zend_std_get_properties_for(obj, purpose);
 	}
 	HashTable *props = zend_array_dup(zend_std_get_properties(obj));
