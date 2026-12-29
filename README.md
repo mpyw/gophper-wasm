@@ -225,7 +225,7 @@ Two directories hold every difference from php-src.
 | `0006-getrusage-fields-on-wasi.patch` | `getrusage()` reports only the CPU times, as WASI's `struct rusage` has no more |
 | `0007-standard-functions-on-wasi.patch` | configure enables `fnmatch()` and the DNS functions, which wasi-libc or compat/ have |
 | `0008-zend-signals-through-go-host.patch` | Zend's interrupt check takes the signals the host marked pending |
-| `0010-functions-from-go-host.patch` | Registers the PHP functions the host writes in Go, after the extensions start |
+| `0010-extensions-from-go-host.patch` | Registers the PHP extensions the host writes in Go, after the built-in ones start |
 | `0011-opcache-lock-file-on-wasi.patch` | opcache's lock file takes no record locks. WASI has none, and the shared memory never leaves the instance. |
 | `0012-openssl-listen-failure.patch` | Fixes `ssl://` and `tls://` servers, which took a failed `listen()` for success |
 | `0013-listen-error-text.patch` | A failed `listen()` says why. The host binds a TCP socket only when it listens. |
@@ -255,7 +255,7 @@ C code for what wasi-libc lacks. It is linked into PHP.
 | `gophper_proc.c`, `include/spawn.h` | `posix_spawn`, `waitpid`, `kill`, `pipe` and `popen`, through the host |
 | `gophper_dl.c` | `dlopen` and friends, which always fail |
 | `gophper_main.c` | `main()`, which starts the CLI or php-cgi |
-| `gophper_fn.c` | PHP functions that call Go functions on the host |
+| `gophper_ext*.c` | PHP extensions written in Go, on the host |
 | `gophper_zend.c` | Exports the addresses of the interrupt flags. The host writes them on a timeout. |
 
 ## License

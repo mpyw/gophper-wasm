@@ -22,11 +22,12 @@ type host struct {
 	base.GophperImports
 	setTimeout func(seconds int32)
 	yield      func(m *base.Module)
+	ext        *extension
 }
 
-func (host) Fn_names(*base.Module, int32, int32) int32 { return 0 }
-func (host) Sig_take(*base.Module) int64               { return 0 }
-func (host) Sig_watch(*base.Module, int64, int64)      {}
+func (host) Sig_take(*base.Module) int64          { return 0 }
+func (host) Sig_watch(*base.Module, int64, int64) {}
+func (host) Fn_request(*base.Module, int32)       {}
 
 func (h host) Yield(m *base.Module) {
 	if h.yield != nil {
@@ -161,6 +162,105 @@ func TestFlags(t *testing.T) {
 	}
 	if hard != 3 {
 		t.Errorf("hard_timeout is %d", hard)
+	}
+}
+
+// extension is an extension of the host, by the messages of ABI.md.
+type extension struct {
+	defs     []byte
+	problems []string
+	// calls are what PHP sent, and next is what it gets for them.
+	calls, next []string
+	message     string
+}
+
+func (h host) Ext_defs(m *base.Module, out, n int32) int32 {
+	if h.ext == nil {
+		return 0
+	}
+	if int(n) >= len(h.ext.defs) {
+		copy(m.Memory[uint32(out):], h.ext.defs)
+	}
+	return int32(len(h.ext.defs))
+}
+
+func (h host) Ext_problem(m *base.Module, p, n int32) {
+	h.ext.problems = append(h.ext.problems, string(m.Memory[uint32(p):uint32(p)+uint32(n)]))
+}
+
+func (h host) Fn_call(m *base.Module, id, depth, p, n int32) int32 {
+	return h.reply(m, fmt.Sprintf("call %d %d ", id, depth), p, n)
+}
+
+func (h host) Fn_resume(m *base.Module, depth, p, n int32) int32 {
+	return h.reply(m, fmt.Sprintf("resume %d ", depth), p, n)
+}
+
+func (h host) reply(m *base.Module, what string, p, n int32) int32 {
+	h.ext.calls = append(h.ext.calls, what+string(m.Memory[uint32(p):uint32(p)+uint32(n)]))
+	h.ext.message, h.ext.next = h.ext.next[0], h.ext.next[1:]
+	if h.ext.message[0] == 'q' {
+		return -1 - int32(len(h.ext.message))
+	}
+	return int32(len(h.ext.message))
+}
+
+func (h host) Fn_take(m *base.Module, p, n int32) int32 {
+	return int32(copy(m.Memory[uint32(p):uint32(p)+uint32(n)], h.ext.message))
+}
+
+// encode writes a uint32 for an int, and a string with its length and NUL. A
+// []byte goes as it is.
+func encode(parts ...any) string {
+	var b []byte
+	for _, p := range parts {
+		switch p := p.(type) {
+		case int:
+			b = binary.LittleEndian.AppendUint32(b, uint32(p))
+		case string:
+			b = append(append(binary.LittleEndian.AppendUint32(b, uint32(len(p))), p...), 0)
+		case []byte:
+			b = append(b, p...)
+		}
+	}
+	return string(b)
+}
+
+// extensionDefs declares go_twice(int $n, string $s = "x"): int as function 5.
+var extensionDefs = encode(
+	"hash", 1, "here.go:1", "demo", "1.2", 0, // constants
+	1, "here.go:2", "go_twice", 5, 0, "int", "", "", 1, 2,
+	"n", "int", 0, "", "s", "string", 16, `"x"`,
+	0, 0, // classes and closures
+)
+
+func TestExtension(t *testing.T) {
+	ext := &extension{defs: []byte(extensionDefs), next: []string{
+		encode([]byte("q"), 0, []byte("f"), []byte("s"), "strlen", "", 1, []byte("s"), "abcd"),
+		encode([]byte("r"), 0, 0, []byte("i"), 8, 0),
+	}}
+	out, err := run(t, host{ext: ext}, nil, "-r", `echo go_twice(4), phpversion("demo"), new ReflectionFunction("go_twice");`)
+	if err != nil || !strings.HasPrefix(out, "81.2Function [ <internal:demo> function go_twice ]") ||
+		!strings.Contains(out, "<required> int $n ]") || !strings.Contains(out, "<optional> string $s = \"x\" ]") || !strings.Contains(out, "- Return [ int ]") {
+		t.Errorf("%v, %s", err, out)
+	}
+	want := []string{
+		"call 5 " + ext.calls[0][7:9] + encode(2, []byte("i"), 4, 0, []byte("s"), "x"),
+		"resume " + ext.calls[1][7:9] + "R" + encode([]byte("i"), 4, 0),
+	}
+	if !slices.Equal(ext.calls, want) {
+		t.Errorf("PHP sent %q, not %q", ext.calls, want)
+	}
+}
+
+// Definitions that end early are a problem PHP reports, wherever they end.
+func TestExtensionDefinitions(t *testing.T) {
+	for n := 1; n < len(extensionDefs); n += 3 {
+		ext := &extension{defs: []byte(extensionDefs[:n])}
+		out, err := run(t, host{ext: ext}, nil, "-r", "echo 1;")
+		if exit := (*base.WasiExitError)(nil); !errors.As(err, &exit) || out != "" || !slices.Equal(ext.problems, []string{"gophper: the extension definitions cannot be read"}) {
+			t.Errorf("%d bytes: %v, %q, %q", n, err, out, ext.problems)
+		}
 	}
 }
 

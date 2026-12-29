@@ -17,7 +17,7 @@ import (
 // host functions it imports, the globals it exports, and the constants both
 // sides share. ABI.md lists them. It changes whenever any of them does, and
 // the host refuses another ABIVersion.
-const ABIVersion = 3
+const ABIVersion = 4
 
 // Flags are the addresses, in the memory of a PHP, of the variables through
 // which the host interrupts it. ABI.md says what to write there.

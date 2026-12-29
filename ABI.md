@@ -157,27 +157,123 @@ An entry is fields, each ending with a NUL.
 `op` is `LOCK_SH` 1 or `LOCK_EX` 2, with `LOCK_NB` 4, or `LOCK_UN` 8.
 A blocking `file_lock` returns `EINTR` when an interrupt arrives, and `EIO` once the run is over.
 
-### PHP functions written in Go
+### PHP extensions written in Go
 
-The guest side is `compat/gophper_fn.c`. `patches/0010` registers the functions after the extensions start.
+The guest side is `compat/gophper_ext*.c`. `patches/0010` registers the extensions after the built-in ones start.
 
 | Function | Signature | Returns |
 | --- | --- | --- |
-| `fn_names` | `(out u32, cap i32)` | The length of the names, each ending with a NUL. More than `cap` asks for a retry with that room. |
-| `fn_call` | `(name, name_len, args, args_len u32)` | The length of the encoded result, or for an error, `-1` minus the length of its message |
-| `fn_take` | `(out u32, cap i32)` | The number of bytes copied. It copies the result or the message of the last `fn_call`. |
+| `ext_defs` | `(out u32, cap i32)` | The length of the definitions, or `0` for none. More than `cap` asks for a retry with that room. |
+| `ext_problem` | `(msg u32, len i32)` | Nothing. A mistake in the definitions that only PHP can see. PHP exits after the last one. |
+| `fn_request` | `(phase i32)` | Nothing. `1`: a request starts. `0`: PHP has let go of every value of the request. |
+| `fn_call` | `(id, depth i32, args u32, len i32)` | The length of the next message. For a request of Go, `-1` minus the length. |
+| `fn_resume` | `(depth i32, reply u32, len i32)` | As `fn_call`. It answers the request. |
+| `fn_take` | `(out u32, cap i32)` | The number of bytes copied. It copies the message, once. |
+| `obj_release` | `(handle i64)` | Nothing. No PHP object stands for this Go value any more. |
 
-`args` is one encoded array: the arguments, with the keys 0 to n-1.
+The host never calls the guest. A Go function that needs PHP makes `fn_call` return with a request instead.
+The guest serves it and calls `fn_resume`, until a message is not a request.
+`depth` counts the calls in progress. A call that starts while the guest serves one is deeper by 1.
+
+#### Values
+
 A value is a tag byte and its data. Numbers are little-endian.
+A string is a u32 length, the bytes, and a NUL.
 
 | Tag | Value | Data |
 | --- | --- | --- |
 | `N` | null | None |
 | `F`, `T` | false, true | None |
-| `i` | int | An i64 |
+| `i` | int | An i64. PHP keeps the low 32 bits. |
 | `d` | float | An f64 |
-| `s` | string | A u32 length, then the bytes |
-| `a` | array | A u32 count, then a key (`i` or `s`) and a value for each entry |
+| `s` | string | A string |
+| `a` | array | A u32 count, then a key (`i` or `s`) and a value for each entry. At most 512 deep. |
+| `e` | An enum case of an extension | The u32 index of the class, then the name of the case |
+| `p` | A PHP value that Go holds | See below |
+| `g` | An object that stands for a Go value | See below |
+| `t` | A date, to PHP only | An i64 of seconds, a u32 of microseconds, then a zone |
+| `c` | A Go function, to PHP only | Its u64 number, then the u32 index of its closure definition |
+| `I` | A Go iterator, to PHP only | Its u64 number |
+| `S` | A Go stream, to PHP only | Its u64 number, then u32 flags: 1 readable, 2 writable, 4 seekable |
+
+| Tag | To the host | To PHP |
+| --- | --- | --- |
+| `p` | A u64 number, a kind, the name of the class, and the traits. The kind is `o` for an object, `d` for a date, or `r` for a stream. A date has its seconds, microseconds and zone after that. | The number |
+| `g` | The u64 number of the Go value, the u64 number that PHP holds the object under or `0`, the name of the class, and the traits | The number of the Go value, then the u32 index of its class |
+
+The traits are a byte: 1 for an object that PHP can call, and 2 for a `Traversable`.
+A zone is its name. An empty name comes before an i32 offset from UTC in seconds.
+
+PHP keeps a value it sent with a number, and counts how often it did.
+Every message to PHP starts with the numbers that Go gives back, each with a count.
+
+#### Messages
+
+A message to PHP is a kind byte, a u32 count of numbers given back, a u64 and a u32 for each, and a body:
+
+| Kind | Body |
+| --- | --- |
+| `q` | A request: an operation and its operands |
+| `r` | A result: a u32 count of references with a u32 parameter index and a value each, then the value |
+| `x` | An exception to throw: its class, its message, and the previous exception or null |
+| `y` | As `x`, with a `g` value in place of the class |
+| `X` | An exception of PHP to throw again |
+
+| Operation | Operands | Result |
+| --- | --- | --- |
+| `f` | A callable, the type its result must have or `""`, a u32 count, the arguments | What it returns |
+| `N` | A class, a u32 count, the arguments | The new object |
+| `m` | An object, a method, a u32 count, the arguments | What it returns |
+| `G`, `P` | An object and a property. `P` has a value too. | The property for `G` |
+| `i` | A `Traversable` | A number for `n` and `x` |
+| `n` | That number | `[key, value]`, or null at the end |
+| `x` | That number | null. Go is done with it. |
+| `r` | A stream and a u32 size | A string, null at the end, or false on failure |
+| `w` | A stream and a string | The number of bytes |
+| `k` | A stream, an i64 offset and a u32 `whence` | The position, a float, or `-1.0` |
+| `l` | A stream | null. It closes the stream. |
+
+The reply to a request is one of these:
+
+| Reply | Then |
+| --- | --- |
+| `R` | The result |
+| `X` | An exception: its class, its message, the object as `p`, and its `g` value or null |
+| `E` | Nothing. PHP is ending, so every later request gets `E` too. |
+
+#### Calls
+
+`args` is the values that the function's flags put first, then a u32 count and the arguments.
+
+| `id` | Arguments | Result |
+| --- | --- | --- |
+| 0 and up | As the definition with this number says | As it says |
+| `-1` clone | A u64 number | The number of the copy |
+| `-2` next of an iterator | A u64 number | `[key, value]`, or null at the end |
+| `-3` read of a stream | A u64 number and a u32 size | A string, or null at the end |
+| `-4` write | A u64 number and a string | The number of bytes |
+| `-5` seek | A u64 number, an i64 offset and a u32 `whence` | The position, a float, or null on failure |
+| `-6` close | A u64 number | null |
+
+The result of a constructor is the number of the Go value.
+For an exception class it is an array of the number and the message.
+
+#### Definitions
+
+`compat/gophper_ext.c` reads them in this order. Every list is a u32 count and its items, and most items start with their place in Go.
+
+| Part | Contents |
+| --- | --- |
+| Hash | A string. opcache adds it to its system id, as compiled scripts rely on the types. |
+| Extensions | Name, version, constants, functions |
+| Classes | The u32 index of the extension comes first. Then the kind (`c`, `i` or `e`), and the type of the cases (`i` or `s`). Then place, name, flags, parent, doc comment, interfaces, constants, cases, methods, properties |
+| Closures | A function for each signature of a Go function that PHP can get |
+| A function | Name, number, flags, return type, doc comment, deprecation, how many arguments it needs, parameters |
+| A parameter | Name, type, flags, default. It has no place. |
+| A constant or case | Name, type, and its value as a string of encoded data |
+| A property | Name, type, doc comment, the number of hooks as a byte, the getter, and the setter if there are two |
+
+`compat/gophper_ext.h` names the flags.
 
 ## Exports
 

@@ -18,7 +18,9 @@ description: Add or change a POSIX function that WASI lacks, in gophper-wasm's c
 | `gophper_dns.c` | `res_search`, `dn_expand` |
 | `gophper_dl.c` | `dlopen`, which always fails |
 | `gophper_main.c` | `main()`, which picks the SAPI |
-| `gophper_fn.c` | PHP functions written in Go |
+| `gophper_ext.c` | Extensions written in Go: reads and registers the definitions |
+| `gophper_ext_call.c`, `gophper_ext_serve.c` | A call of a Go function, and what it asks of PHP meanwhile |
+| `gophper_ext_value.c`, `gophper_ext_object.c`, `gophper_ext_iter.c` | Values, objects and exceptions, iterators and streams |
 | `include/` | Headers WASI lacks, such as `sys/wait.h` |
 
 ## Steps
@@ -57,5 +59,8 @@ description: Add or change a POSIX function that WASI lacks, in gophper-wasm's c
 | Installing the signal hook only through `zend_interrupt_function` at startup | pcntl wraps it in MINIT and calls it after dispatching, so a handler ran one check late. `sigaction()` puts compat's hook in front again. |
 | Leaving configure to find `compat/include` | It does not look there. Without `ac_cv_header_sys_wait_h=yes`, PHP compiled `proc_close()` and `proc_get_status()` without `waitpid`, and they always returned -1. Announce every header added there. |
 | Reading a pipe ahead as soon as it exists | The end may go to a child process, and reading ahead would take the child's input. The host starts reading an end only when PHP reads or polls it. |
+| `emalloc` for data whose size Go chose | From 8.6, PHP exits with 137 at once when an allocation passes twice `memory_limit`. `femalloc` and its kin return NULL instead, and `gophper_oom()` ends the script with PHP's own fatal error. |
+| Letting the host call an exported guest function | A bailout or `exit()` is a wasm exception, and it would have to cross Go frames. The guest serves requests between `fn_call` and `fn_resume` instead, and the Go function waits on its own goroutine. |
+| Giving Go an object by its handle alone | PHP reuses handles at once. Go holds a number that is never reused in a request, and PHP counts how often it sent it. |
 | wasi-libc's `dup` and `dup2` | `dup` fails, and `dup2` moves the fd with `fd_renumber`, closing the old one. `compat/gophper_fd.c` keeps aliases instead. php://stdout needs it. |
 | Wrapping `pread`, `pwrite`, `preadv`, `pwritev` and `posix_fadvise` | The linked module failed wasm-opt's validation (call parameter types). Not investigated. They stay unwrapped, so they do not resolve dup aliases. |

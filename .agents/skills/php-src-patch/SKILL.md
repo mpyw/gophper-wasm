@@ -28,6 +28,6 @@ description: Change php-src for gophper-wasm, through patches/. Use before editi
 | Asyncify or snapshot/restore for setjmp | Not needed: wasm2go translates exception handling. |
 | `USE_ZEND_ALLOC=0` to silence `munmap() failed` | Loses `memory_limit`. wasi-emulated-mman cannot align or partially unmap. `patches/0003` uses `aligned_alloc()` instead. |
 | Fibers via ucontext / boost asm | WASI has neither. `patches/0002` makes `Fiber::start()` throw. |
-| Registering Go functions from an extension's MINIT | Not every binary would load such an extension. `patches/0010` calls `gophper_fn_register()` from `php_module_startup()`, after the extensions, in both SAPIs. |
+| Registering Go extensions from a built-in extension's MINIT | Not every binary would load such an extension, and theirs may extend classes of any other. `patches/0010` calls `gophper_ext_register()` from `php_module_startup()`, after the extensions, in both SAPIs. |
 | php.ini through `-d` for php-cgi | php-cgi skips its arguments when `QUERY_STRING` starts with `-`. `--with-config-file-path=/etc/gophper` is used instead. |
 | `/dev/urandom` for `random_bytes()` | PHP picks it on WASI, and PHP sees no `/dev` under a server's mounts. `patches/0005` reads WASI's `random_get`. |

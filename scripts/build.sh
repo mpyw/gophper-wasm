@@ -102,16 +102,16 @@ fi
 
 # 3. make. The compat header is force-included only here, not during configure.
 # Force-included headers are missing from the .dep files, so rebuild everything
-# whenever compat/ changes.
+# whenever one of them changes. The sources of compat/ are built each time.
 STAMP="$BUILD/compat.stamp"
-HASH="$(find "$COMPAT" -type f -print0 | sort -z | xargs -0 shasum | shasum | cut -d' ' -f1)"
+HASH="$(find "$COMPAT/include" "$COMPAT/gophper_compat.h" -type f -print0 | sort -z | xargs -0 shasum | shasum | cut -d' ' -f1)"
 if [[ "$(cat "$STAMP" 2>/dev/null)" != "$HASH" ]]; then
   make clean >/dev/null
 fi
-# gophper_zend.c and gophper_fn.c need the configured php-src headers, so
-# they are built here.
+# These need the configured php-src headers, so they are built here.
+ZEND_SOURCES=(gophper_zend gophper_ext gophper_ext_call gophper_ext_value gophper_ext_object gophper_ext_iter gophper_ext_serve)
 COMPAT_CFLAGS="-D_GNU_SOURCE -I$COMPAT/include -include $COMPAT/gophper_compat.h"
-for src in gophper_zend gophper_fn; do
+for src in "${ZEND_SOURCES[@]}"; do
   $CC $CFLAGS $COMPAT_CFLAGS -I"$PHP_SRC" -I"$PHP_SRC/main" -I"$PHP_SRC/Zend" -I"$PHP_SRC/TSRM" \
     -c "$COMPAT/$src.c" -o "$BUILD/compat/$src.o"
 done
@@ -119,7 +119,7 @@ EXPORTS="-Wl,--export=gophper_vm_interrupt -Wl,--export=gophper_timed_out -Wl,--
 # compat/gophper_net.c takes these over for socket fds, compat/gophper_fd.c
 # for dup aliases and file paths, and compat/gophper_proc.c for pipes.
 COMPAT_OBJS=""
-for src in "${COMPAT_SOURCES[@]}"; do
+for src in "${COMPAT_SOURCES[@]}" "${ZEND_SOURCES[@]}"; do
   COMPAT_OBJS="$COMPAT_OBJS $BUILD/compat/$src.o"
 done
 WRAPS=""
@@ -147,7 +147,7 @@ sed -i.bak 's/ -export-dynamic / /' Makefile
 rm -f sapi/cli/php
 make -j"$NPROC" cli \
   EXTRA_CFLAGS="$COMPAT_CFLAGS" EXTRA_CXXFLAGS="$COMPAT_CFLAGS -std=gnu++17" \
-  EXTRA_LIBS="$SAPI_OBJS $CONFIGURED_LIBS $COMPAT_OBJS $BUILD/compat/gophper_zend.o $BUILD/compat/gophper_fn.o $EXPORTS $WRAPS"
+  EXTRA_LIBS="$SAPI_OBJS $CONFIGURED_LIBS $COMPAT_OBJS $EXPORTS $WRAPS"
 
 echo "$HASH" > "$STAMP"
 

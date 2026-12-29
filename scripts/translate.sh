@@ -10,6 +10,8 @@ WASM="$BUILD/php.guarded.wasm"
 OUT="$BUILD/php"
 # env.sh's CC compiles to wasm. Go would compile its own C code with it.
 export CGO_ENABLED=0
+# In a workspace, go list -m prints every module of it.
+export GOWORK=off
 go run ./scripts/stackguard "$BUILD/php.stripped.wasm" "$WASM"
 
 rm -rf "$OUT"
