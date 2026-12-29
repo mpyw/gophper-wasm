@@ -1,0 +1,212 @@
+diff --git a/ext/sysvshm/sysvshm.c b/ext/sysvshm/sysvshm.c
+index 448bec89..f61b1cc7 100644
+--- a/ext/sysvshm/sysvshm.c
++++ b/ext/sysvshm/sysvshm.c
+@@ -87,8 +87,12 @@ ZEND_GET_MODULE(sysvshm)
+ sysvshm_module php_sysvshm;
+ 
+ static bool php_put_shm_data(sysvshm_chunk_head *ptr, zend_long key, const zend_string *data);
+-static ssize_t php_check_shm_data(sysvshm_chunk_head *ptr, zend_long key);
+-static void php_remove_shm_data(sysvshm_chunk_head *ptr, size_t shm_varpos);
++/* GOPHPER: the segment is in the Go host, and ptr is a copy of it. These
++ * functions copy what they use from the host, and back what they change. Their
++ * callers hold gophper_shm_lock(), so that each operation is one step for the
++ * other PHP instances. Nothing that may bail out runs under it. */
++static zend_long php_check_shm_data(sysvshm_chunk_head *ptr, zend_long key);
++static void php_remove_shm_data(sysvshm_chunk_head *ptr, sysvshm_size_t shm_varpos);
+ 
+ /* {{{ PHP_MINIT_FUNCTION */
+ PHP_MINIT_FUNCTION(sysvshm)
+@@ -193,13 +197,17 @@ PHP_FUNCTION(shm_attach)
+ 
+ 	/* check if shm is already initialized */
+ 	chunk_ptr = (sysvshm_chunk_head *) shm_ptr;
++	gophper_shm_lock(shm_ptr); /* GOPHPER: see php_check_shm_data() */
++	gophper_shm_pull(shm_ptr, 0, sizeof(sysvshm_chunk_head));
+ 	if (strcmp((char*) &(chunk_ptr->magic), "PHP_SM") != 0) {
+ 		strcpy((char*) &(chunk_ptr->magic), "PHP_SM");
+ 		chunk_ptr->start = sizeof(sysvshm_chunk_head);
+ 		chunk_ptr->end = chunk_ptr->start;
+ 		chunk_ptr->total = shm_size;
+ 		chunk_ptr->free = shm_size-chunk_ptr->end;
++		gophper_shm_push(shm_ptr, 0, sizeof(sysvshm_chunk_head));
+ 	}
++	gophper_shm_unlock(shm_ptr);
+ 
+ 	object_init_ex(return_value, sysvshm_ce);
+ 
+@@ -294,7 +302,9 @@ PHP_FUNCTION(shm_put_var)
+ 	}
+ 
+ 	/* insert serialized variable into shared memory */
++	gophper_shm_lock(shm_list_ptr->ptr); /* GOPHPER: see php_check_shm_data() */
+ 	bool ret = php_put_shm_data(shm_list_ptr->ptr, shm_key, shm_var.s);
++	gophper_shm_unlock(shm_list_ptr->ptr);
+ 
+ 	/* free string */
+ 	smart_str_free(&shm_var);
+@@ -313,7 +323,7 @@ PHP_FUNCTION(shm_get_var)
+ 	zval *shm_id;
+ 	zend_long shm_key;
+ 	sysvshm_shm *shm_list_ptr;
+-	char *shm_data;
++	const unsigned char *shm_data;
+ 	sysvshm_chunk *shm_var;
+ 	php_unserialize_data_t var_hash;
+ 
+@@ -329,18 +339,27 @@ PHP_FUNCTION(shm_get_var)
+ 
+ 	/* setup string-variable and serialize */
+ 	/* get serialized variable from shared memory */
+-	ssize_t shm_varpos = php_check_shm_data(shm_list_ptr->ptr, shm_key);
++	gophper_shm_lock(shm_list_ptr->ptr); /* GOPHPER: see php_check_shm_data() */
++	zend_long shm_varpos = php_check_shm_data(shm_list_ptr->ptr, shm_key);
++	if (shm_varpos != -1) {
++		shm_var = (sysvshm_chunk*) ((char *)shm_list_ptr->ptr + shm_varpos);
++		gophper_shm_pull(shm_list_ptr->ptr, shm_varpos, offsetof(sysvshm_chunk, mem) + shm_var->length);
++	}
++	gophper_shm_unlock(shm_list_ptr->ptr);
+ 
+ 	if (shm_varpos == -1) {
+ 		php_error_docref(NULL, E_WARNING, "Variable key " ZEND_LONG_FMT " doesn't exist", shm_key);
+ 		RETURN_FALSE;
+ 	}
+-	shm_var = (sysvshm_chunk*) ((char *)shm_list_ptr->ptr + shm_varpos);
+-	shm_data = &shm_var->mem;
++	/* GOPHPER: unserialize() may run PHP code that uses or detaches this
++	 * segment, which changes or frees the copy. */
++	zend_string *shm_str = zend_string_init(&shm_var->mem, shm_var->length, false);
++	shm_data = (const unsigned char *) ZSTR_VAL(shm_str);
+ 
+ 	PHP_VAR_UNSERIALIZE_INIT(var_hash);
+-	int res = php_var_unserialize(return_value, (const unsigned char **) &shm_data, (unsigned char *) shm_data + shm_var->length, &var_hash);
++	int res = php_var_unserialize(return_value, &shm_data, shm_data + ZSTR_LEN(shm_str), &var_hash);
+ 	PHP_VAR_UNSERIALIZE_DESTROY(var_hash);
++	zend_string_release_ex(shm_str, false);
+ 	if (res != 1) {
+ 		php_error_docref(NULL, E_WARNING, "Variable data in shared memory is corrupted");
+ 		zval_ptr_dtor(return_value);
+@@ -366,7 +385,10 @@ PHP_FUNCTION(shm_has_var)
+ 		RETURN_THROWS();
+ 	}
+ 
+-	RETURN_BOOL(php_check_shm_data(shm_list_ptr->ptr, shm_key) >= 0);
++	gophper_shm_lock(shm_list_ptr->ptr); /* GOPHPER: see php_check_shm_data() */
++	zend_long shm_varpos = php_check_shm_data(shm_list_ptr->ptr, shm_key);
++	gophper_shm_unlock(shm_list_ptr->ptr);
++	RETURN_BOOL(shm_varpos >= 0);
+ }
+ /* }}} */
+ 
+@@ -387,13 +409,17 @@ PHP_FUNCTION(shm_remove_var)
+ 		RETURN_THROWS();
+ 	}
+ 
+-	ssize_t shm_varpos = php_check_shm_data(shm_list_ptr->ptr, shm_key);
++	gophper_shm_lock(shm_list_ptr->ptr); /* GOPHPER: see php_check_shm_data() */
++	zend_long shm_varpos = php_check_shm_data(shm_list_ptr->ptr, shm_key);
++	if (shm_varpos != -1) {
++		php_remove_shm_data((shm_list_ptr->ptr), shm_varpos);
++	}
++	gophper_shm_unlock(shm_list_ptr->ptr);
+ 
+ 	if (shm_varpos == -1) {
+ 		php_error_docref(NULL, E_WARNING, "Variable key " ZEND_LONG_FMT " doesn't exist", shm_key);
+ 		RETURN_FALSE;
+ 	}
+-	php_remove_shm_data((shm_list_ptr->ptr), shm_varpos);
+ 	RETURN_TRUE;
+ }
+ /* }}} */
+@@ -403,9 +429,9 @@ PHP_FUNCTION(shm_remove_var)
+ static bool php_put_shm_data(sysvshm_chunk_head *ptr, zend_long key, const zend_string *data)
+ {
+ 	sysvshm_chunk *shm_var;
+-	ssize_t shm_varpos;
++	zend_long shm_varpos;
+ 
+-	size_t total_size = ((zend_long) (ZSTR_LEN(data) + sizeof(sysvshm_chunk) - 1) / sizeof(zend_long)) * sizeof(zend_long) + sizeof(zend_long); /* zend_long alligment */
++	sysvshm_size_t total_size = ((zend_long) (ZSTR_LEN(data) + sizeof(sysvshm_chunk) - 1) / sizeof(zend_long)) * sizeof(zend_long) + sizeof(zend_long); /* zend_long alligment */
+ 
+ 	if ((shm_varpos = php_check_shm_data(ptr, key)) > 0) {
+ 		php_remove_shm_data(ptr, shm_varpos);
+@@ -414,44 +440,59 @@ static bool php_put_shm_data(sysvshm_chunk_head *ptr, zend_long key, const zend_
+ 	if (ptr->free < total_size) {
+ 		return false; /* not enough memory */
+ 	}
++	/* GOPHPER: a script may have written anything there with shmop_write(). */
++	if (ptr->end < sizeof(*ptr) || ptr->end > gophper_shm_size(ptr) || total_size > gophper_shm_size(ptr) - ptr->end) {
++		return false;
++	}
+ 
+ 	shm_var = (sysvshm_chunk *) ((char *) ptr + ptr->end);
+ 	shm_var->key = key;
+ 	shm_var->length = ZSTR_LEN(data);
+ 	shm_var->next = total_size;
+ 	memcpy(&(shm_var->mem), ZSTR_VAL(data), ZSTR_LEN(data));
++	gophper_shm_push(ptr, ptr->end, offsetof(sysvshm_chunk, mem) + ZSTR_LEN(data));
+ 	ptr->end += total_size;
+ 	ptr->free -= total_size;
++	gophper_shm_push(ptr, 0, sizeof(*ptr));
+ 	return true;
+ }
+ /* }}} */
+ 
+-static ssize_t php_check_shm_data(sysvshm_chunk_head *ptr, zend_long key)
++static zend_long php_check_shm_data(sysvshm_chunk_head *ptr, zend_long key)
+ {
+ 	sysvshm_chunk *shm_var;
+ 
+ 	ZEND_ASSERT(ptr);
+ 
+-	size_t pos = ptr->start;
++	/* GOPHPER: another script may have written anything there, so nothing
++	 * outside the segment may be taken for a variable. This copies the header
++	 * and the heads of the variables up to the one with the key. */
++	gophper_shm_pull(ptr, 0, sizeof(*ptr));
++	if (ptr->start < sizeof(*ptr) || ptr->end > gophper_shm_size(ptr)) {
++		return -1;
++	}
++
++	sysvshm_size_t pos = ptr->start;
+ 
+ 	for (;;) {
+-		if (pos >= ptr->end) {
++		if (pos >= ptr->end || ptr->end - pos < sizeof(sysvshm_chunk)) {
+ 			return -1;
+ 		}
++		gophper_shm_pull(ptr, pos, offsetof(sysvshm_chunk, mem));
+ 		shm_var = (sysvshm_chunk*) ((char *) ptr + pos);
++		if (shm_var->next < sizeof(sysvshm_chunk) || shm_var->next > ptr->end - pos
++				|| shm_var->length > shm_var->next - offsetof(sysvshm_chunk, mem)) {
++			return -1;
++		}
+ 		if (shm_var->key == key) {
+ 			return pos;
+ 		}
+ 		pos += shm_var->next;
+-
+-		if (shm_var->next <= 0 || pos < ptr->start) {
+-			return -1;
+-		}
+ 	}
+ 	return -1;
+ }
+ 
+-static void php_remove_shm_data(sysvshm_chunk_head *ptr, size_t shm_varpos)
++static void php_remove_shm_data(sysvshm_chunk_head *ptr, sysvshm_size_t shm_varpos)
+ {
+ 	sysvshm_chunk *chunk_ptr, *next_chunk_ptr;
+ 
+@@ -464,8 +505,11 @@ static void php_remove_shm_data(sysvshm_chunk_head *ptr, size_t shm_varpos)
+ 	ptr->free += chunk_ptr->next;
+ 	ptr->end -= chunk_ptr->next;
+ 	if (memcpy_len > 0) {
++		gophper_shm_pull(ptr, (char *) next_chunk_ptr - (char *) ptr, memcpy_len); /* GOPHPER: from the host, and back */
+ 		memmove(chunk_ptr, next_chunk_ptr, memcpy_len);
++		gophper_shm_push(ptr, shm_varpos, memcpy_len);
+ 	}
++	gophper_shm_push(ptr, 0, sizeof(*ptr));
+ }
+ 
+ #endif /* HAVE_SYSVSHM */

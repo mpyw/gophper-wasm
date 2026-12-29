@@ -1,0 +1,13 @@
+diff --git a/ext/filter/logical_filters.c b/ext/filter/logical_filters.c
+index 45acf6d4..62d47a31 100644
+--- a/ext/filter/logical_filters.c
++++ b/ext/filter/logical_filters.c
+@@ -121,7 +121,7 @@ static bool php_filter_parse_int(const char *str, size_t str_len, zend_long *ret
+ 	}
+ 
+ 	if ((end - str > MAX_LENGTH_OF_LONG - 1) /* number too long */
+-	 || (SIZEOF_LONG == 4 && (end - str == MAX_LENGTH_OF_LONG - 1) && *str > '2')) {
++	 || (SIZEOF_ZEND_LONG == 4 /* GOPHPER: not C's long */ && (end - str == MAX_LENGTH_OF_LONG - 1) && *str > '2')) {
+ 		/* overflow */
+ 		return false;
+ 	}

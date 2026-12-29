@@ -1,0 +1,243 @@
+diff --git a/ext/standard/string.c b/ext/standard/string.c
+index b8735b70..46be8b0e 100644
+--- a/ext/standard/string.c
++++ b/ext/standard/string.c
+@@ -188,7 +188,7 @@ static void php_spn_common_handler(INTERNAL_FUNCTION_PARAMETERS, bool is_strspn)
+ 		if (start < 0) {
+ 			start = 0;
+ 		}
+-	} else if ((size_t) start > remain_len) {
++	} else if ((zend_ulong)start > remain_len) { /* GOPHPER: an int may be above SIZE_MAX, here and below. */
+ 		start = remain_len;
+ 	}
+ 
+@@ -199,7 +199,7 @@ static void php_spn_common_handler(INTERNAL_FUNCTION_PARAMETERS, bool is_strspn)
+ 			if (len < 0) {
+ 				len = 0;
+ 			}
+-		} else if ((size_t) len > remain_len) {
++		} else if ((zend_ulong)len > remain_len) {
+ 			len = remain_len;
+ 		}
+ 	} else {
+@@ -1993,7 +1993,7 @@ static zend_always_inline void _zend_strpos(zval *return_value, zend_string *hay
+ 	if (offset < 0) {
+ 		offset += (zend_long)ZSTR_LEN(haystack);
+ 	}
+-	if (offset < 0 || (size_t)offset > ZSTR_LEN(haystack)) {
++	if (offset < 0 || (zend_ulong)offset > ZSTR_LEN(haystack)) {
+ 		zend_argument_value_error(3, "must be contained in argument #1 ($haystack)");
+ 		RETURN_THROWS();
+ 	}
+@@ -2074,7 +2074,7 @@ PHP_FUNCTION(stripos)
+ 	if (offset < 0) {
+ 		offset += (zend_long)ZSTR_LEN(haystack);
+ 	}
+-	if (offset < 0 || (size_t)offset > ZSTR_LEN(haystack)) {
++	if (offset < 0 || (zend_ulong)offset > ZSTR_LEN(haystack)) {
+ 		zend_argument_value_error(3, "must be contained in argument #1 ($haystack)");
+ 		RETURN_THROWS();
+ 	}
+@@ -2105,20 +2105,20 @@ PHP_FUNCTION(strrpos)
+ 	ZEND_PARSE_PARAMETERS_END();
+ 
+ 	if (offset >= 0) {
+-		if ((size_t)offset > ZSTR_LEN(haystack)) {
++		if ((zend_ulong)offset > ZSTR_LEN(haystack)) {
+ 			zend_argument_value_error(3, "must be contained in argument #1 ($haystack)");
+ 			RETURN_THROWS();
+ 		}
+ 		p = ZSTR_VAL(haystack) + (size_t)offset;
+ 		e = ZSTR_VAL(haystack) + ZSTR_LEN(haystack);
+ 	} else {
+-		if (offset < -ZEND_LONG_MAX || (size_t)(-offset) > ZSTR_LEN(haystack)) {
++		if (offset < -ZEND_LONG_MAX || (zend_ulong)(-offset) > ZSTR_LEN(haystack) /* GOPHPER: size_t has 32 bits. */) {
+ 			zend_argument_value_error(3, "must be contained in argument #1 ($haystack)");
+ 			RETURN_THROWS();
+ 		}
+ 
+ 		p = ZSTR_VAL(haystack);
+-		if ((size_t)-offset < ZSTR_LEN(needle)) {
++		if ((zend_ulong)-offset < ZSTR_LEN(needle)) {
+ 			e = ZSTR_VAL(haystack) + ZSTR_LEN(haystack);
+ 		} else {
+ 			e = ZSTR_VAL(haystack) + ZSTR_LEN(haystack) + offset + ZSTR_LEN(needle);
+@@ -2155,7 +2155,7 @@ PHP_FUNCTION(strripos)
+ 		   Can also avoid tolower emallocs */
+ 		char lowered;
+ 		if (offset >= 0) {
+-			if ((size_t)offset > ZSTR_LEN(haystack)) {
++			if ((zend_ulong)offset > ZSTR_LEN(haystack)) {
+ 				zend_argument_value_error(3, "must be contained in argument #1 ($haystack)");
+ 				RETURN_THROWS();
+ 			}
+@@ -2163,7 +2163,7 @@ PHP_FUNCTION(strripos)
+ 			e = ZSTR_VAL(haystack) + ZSTR_LEN(haystack) - 1;
+ 		} else {
+ 			p = ZSTR_VAL(haystack);
+-			if (offset < -ZEND_LONG_MAX || (size_t)(-offset) > ZSTR_LEN(haystack)) {
++			if (offset < -ZEND_LONG_MAX || (zend_ulong)(-offset) > ZSTR_LEN(haystack) /* GOPHPER: size_t has 32 bits. */) {
+ 				zend_argument_value_error(3, "must be contained in argument #1 ($haystack)");
+ 				RETURN_THROWS();
+ 			}
+@@ -2181,7 +2181,7 @@ PHP_FUNCTION(strripos)
+ 
+ 	haystack_dup = zend_string_tolower(haystack);
+ 	if (offset >= 0) {
+-		if ((size_t)offset > ZSTR_LEN(haystack)) {
++		if ((zend_ulong)offset > ZSTR_LEN(haystack)) {
+ 			zend_string_release_ex(haystack_dup, 0);
+ 			zend_argument_value_error(3, "must be contained in argument #1 ($haystack)");
+ 			RETURN_THROWS();
+@@ -2189,14 +2189,14 @@ PHP_FUNCTION(strripos)
+ 		p = ZSTR_VAL(haystack_dup) + offset;
+ 		e = ZSTR_VAL(haystack_dup) + ZSTR_LEN(haystack);
+ 	} else {
+-		if (offset < -ZEND_LONG_MAX || (size_t)(-offset) > ZSTR_LEN(haystack)) {
++		if (offset < -ZEND_LONG_MAX || (zend_ulong)(-offset) > ZSTR_LEN(haystack) /* GOPHPER: size_t has 32 bits. */) {
+ 			zend_string_release_ex(haystack_dup, 0);
+ 			zend_argument_value_error(3, "must be contained in argument #1 ($haystack)");
+ 			RETURN_THROWS();
+ 		}
+ 
+ 		p = ZSTR_VAL(haystack_dup);
+-		if ((size_t)-offset < ZSTR_LEN(needle)) {
++		if ((zend_ulong)-offset < ZSTR_LEN(needle)) {
+ 			e = ZSTR_VAL(haystack_dup) + ZSTR_LEN(haystack);
+ 		} else {
+ 			e = ZSTR_VAL(haystack_dup) + ZSTR_LEN(haystack) + offset + ZSTR_LEN(needle);
+@@ -2302,7 +2302,7 @@ PHP_FUNCTION(chunk_split)
+ 		RETURN_THROWS();
+ 	}
+ 
+-	if ((size_t)chunklen > ZSTR_LEN(str)) {
++	if ((zend_ulong)chunklen > ZSTR_LEN(str)) {
+ 		/* to maintain BC, we must return original string + ending */
+ 		result = zend_string_safe_falloc(ZSTR_LEN(str), 1, endlen, 0, /* fallible */ true);
+ 		if (UNEXPECTED(!result)) {
+@@ -2333,12 +2333,12 @@ static inline void _zend_substr(zval *return_value, zend_string *str, zend_long
+ 		/* if "from" position is negative, count start position from the end
+ 		 * of the string
+ 		 */
+-		if (-(size_t)f > ZSTR_LEN(str)) {
++		if (-(zend_ulong)f > ZSTR_LEN(str)) {
+ 			f = 0;
+ 		} else {
+ 			f = (zend_long)ZSTR_LEN(str) + f;
+ 		}
+-	} else if ((size_t)f > ZSTR_LEN(str)) {
++	} else if ((zend_ulong)f > ZSTR_LEN(str)) {
+ 		RETURN_EMPTY_STRING();
+ 	}
+ 
+@@ -2347,12 +2347,12 @@ static inline void _zend_substr(zval *return_value, zend_string *str, zend_long
+ 			/* if "length" position is negative, set it to the length
+ 			 * needed to stop that many chars from the end of the string
+ 			 */
+-			if (-(size_t)l > ZSTR_LEN(str) - (size_t)f) {
++			if (-(zend_ulong)l > ZSTR_LEN(str) - (zend_ulong)f) {
+ 				l = 0;
+ 			} else {
+ 				l = (zend_long)ZSTR_LEN(str) - f + l;
+ 			}
+-		} else if ((size_t)l > ZSTR_LEN(str) - (size_t)f) {
++		} else if ((zend_ulong)l > ZSTR_LEN(str) - (zend_ulong)f) {
+ 			l = (zend_long)ZSTR_LEN(str) - f;
+ 		}
+ 	} else {
+@@ -2468,7 +2468,7 @@ PHP_FUNCTION(substr_replace)
+ 			if (f < 0) {
+ 				f = 0;
+ 			}
+-		} else if ((size_t)f > ZSTR_LEN(str)) {
++		} else if ((zend_ulong)f > ZSTR_LEN(str)) {
+ 			f = ZSTR_LEN(str);
+ 		}
+ 		/* if "length" position is negative, set it to the length
+@@ -2481,7 +2481,7 @@ PHP_FUNCTION(substr_replace)
+ 			}
+ 		}
+ 
+-		if ((size_t)l > ZSTR_LEN(str)) {
++		if ((zend_ulong)l > ZSTR_LEN(str)) {
+ 			l = ZSTR_LEN(str);
+ 		}
+ 
+@@ -2638,7 +2638,7 @@ PHP_FUNCTION(substr_replace)
+ 
+ 			ZEND_ASSERT(0 <= f && f <= ZEND_LONG_MAX);
+ 			ZEND_ASSERT(0 <= l && l <= ZEND_LONG_MAX);
+-			if (((size_t) f + l) > ZSTR_LEN(orig_str)) {
++			if (((zend_ulong)f + l) > ZSTR_LEN(orig_str)) {
+ 				l = ZSTR_LEN(orig_str) - f;
+ 			}
+ 
+@@ -5731,7 +5731,7 @@ PHP_FUNCTION(str_repeat)
+ 	}
+ 
+ 	/* Initialize the result string */
+-	result = zend_string_safe_falloc(ZSTR_LEN(input_str), mult, 0, /*persistent */ false, /* fallible */ true);
++	result = zend_string_safe_falloc(ZSTR_LEN(input_str), zend_long_to_size(mult), 0, /*persistent */ false, /* fallible */ true);
+ 	if (UNEXPECTED(!result)) {
+ 		RETURN_OOM();
+ 	}
+@@ -5947,7 +5947,7 @@ PHP_FUNCTION(substr_count)
+ 		if (offset < 0) {
+ 			offset += (zend_long)haystack_len;
+ 		}
+-		if ((offset < 0) || ((size_t)offset > haystack_len)) {
++		if ((offset < 0) || ((zend_ulong)offset > haystack_len)) {
+ 			zend_argument_value_error(3, "must be contained in argument #1 ($haystack)");
+ 			RETURN_THROWS();
+ 		}
+@@ -5959,7 +5959,7 @@ PHP_FUNCTION(substr_count)
+ 		if (length < 0) {
+ 			length += haystack_len;
+ 		}
+-		if (length < 0 || ((size_t)length > haystack_len)) {
++		if (length < 0 || ((zend_ulong)length > haystack_len)) {
+ 			zend_argument_value_error(4, "must be contained in argument #1 ($haystack)");
+ 			RETURN_THROWS();
+ 		}
+@@ -6030,7 +6030,7 @@ PHP_FUNCTION(str_pad)
+ 
+ 	/* If resulting string turns out to be shorter than input string,
+ 	   we simply copy the input and return. */
+-	if (pad_length < 0  || (size_t)pad_length <= ZSTR_LEN(input)) {
++	if (pad_length < 0  || (zend_ulong)pad_length <= ZSTR_LEN(input)) {
+ 		RETURN_STR_COPY(input);
+ 	}
+ 
+@@ -6044,7 +6044,7 @@ PHP_FUNCTION(str_pad)
+ 		RETURN_THROWS();
+ 	}
+ 
+-	num_pad_chars = pad_length - ZSTR_LEN(input);
++	num_pad_chars = zend_long_to_size(pad_length) - ZSTR_LEN(input);
+ 	result = zend_string_safe_falloc(1, ZSTR_LEN(input), num_pad_chars, 0, /* falllible */ true);
+ 	if (UNEXPECTED(!result)) {
+ 		RETURN_OOM();
+@@ -6384,7 +6384,7 @@ PHP_FUNCTION(str_split)
+ 		RETURN_THROWS();
+ 	}
+ 
+-	if ((size_t)split_length >= ZSTR_LEN(str)) {
++	if ((zend_ulong)split_length >= ZSTR_LEN(str)) {
+ 		if (0 == ZSTR_LEN(str)) {
+ 			RETURN_EMPTY_ARRAY();
+ 		}
+@@ -6484,12 +6484,12 @@ PHP_FUNCTION(substr_compare)
+ 		offset = (offset < 0) ? 0 : offset;
+ 	}
+ 
+-	if ((size_t)offset > ZSTR_LEN(s1)) {
++	if ((zend_ulong)offset > ZSTR_LEN(s1)) {
+ 		zend_argument_value_error(3, "must be contained in argument #1 ($haystack)");
+ 		RETURN_THROWS();
+ 	}
+ 
+-	cmp_len = len ? (size_t)len : MAX(ZSTR_LEN(s2), (ZSTR_LEN(s1) - offset));
++	cmp_len = len ? zend_long_to_size(len) : MAX(ZSTR_LEN(s2), (ZSTR_LEN(s1) - offset));
+ 
+ 	if (!cs) {
+ 		RETURN_LONG(zend_binary_strncmp(ZSTR_VAL(s1) + offset, (ZSTR_LEN(s1) - offset), ZSTR_VAL(s2), ZSTR_LEN(s2), cmp_len));

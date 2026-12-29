@@ -1,0 +1,12 @@
+diff --git a/ext/standard/metaphone.c b/ext/standard/metaphone.c
+index 8f33057d..a4731e95 100644
+--- a/ext/standard/metaphone.c
++++ b/ext/standard/metaphone.c
+@@ -180,6 +180,7 @@ static void metaphone(unsigned char *word, size_t word_len, zend_long max_phonem
+ 		max_buffer_len = word_len;
+ 		*phoned_word = zend_string_alloc(sizeof(char) * word_len + 1, 0);
+ 	} else {
++		max_phonemes = (zend_long) zend_long_to_size(max_phonemes); /* GOPHPER: it may be above SIZE_MAX */
+ 		max_buffer_len = max_phonemes;
+ 		*phoned_word = zend_string_alloc(sizeof(char) * max_phonemes + 1, 0);
+ 	}

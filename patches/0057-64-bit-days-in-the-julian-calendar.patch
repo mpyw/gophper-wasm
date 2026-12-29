@@ -1,0 +1,21 @@
+diff --git a/ext/calendar/julian.c b/ext/calendar/julian.c
+index d539e2b4..c21ef3bc 100644
+--- a/ext/calendar/julian.c
++++ b/ext/calendar/julian.c
+@@ -168,14 +168,14 @@ void SdnToJulian(
+ 		goto fail;
+ 	}
+ 	/* Check for overflow */
+-	if (sdn > (LONG_MAX - JULIAN_SDN_OFFSET * 4 + 1) / 4 || sdn < LONG_MIN / 4) {
++	if (sdn > (ZEND_LONG_MAX - JULIAN_SDN_OFFSET * 4 + 1) / 4 || sdn < ZEND_LONG_MIN / 4) { /* GOPHPER: long has 32 bits. */
+ 		goto fail;
+ 	}
+ 	temp = sdn * 4 + (JULIAN_SDN_OFFSET * 4 - 1);
+ 
+ 	/* Calculate the year and day of year (1 <= dayOfYear <= 366). */
+ 	{
+-		long yearl = temp / DAYS_PER_4_YEARS;
++		zend_long yearl = temp / DAYS_PER_4_YEARS;
+ 		if (yearl > INT_MAX || yearl < INT_MIN) {
+ 			goto fail;
+ 		}

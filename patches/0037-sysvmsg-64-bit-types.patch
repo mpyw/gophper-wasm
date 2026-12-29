@@ -1,0 +1,17 @@
+diff --git a/ext/sysvmsg/sysvmsg.c b/ext/sysvmsg/sysvmsg.c
+index 965e6a66..d239e103 100644
+--- a/ext/sysvmsg/sysvmsg.c
++++ b/ext/sysvmsg/sysvmsg.c
+@@ -309,9 +309,10 @@ PHP_FUNCTION(msg_receive)
+ 
+ 	mq = Z_SYSVMSG_QUEUE_P(queue);
+ 
+-	messagebuffer = (struct php_msgbuf *) safe_emalloc(maxsize, 1, sizeof(struct php_msgbuf));
++	size_t size = zend_long_to_size(maxsize); /* GOPHPER: it may be above SIZE_MAX */
++	messagebuffer = (struct php_msgbuf *) safe_emalloc(size, 1, sizeof(struct php_msgbuf));
+ 
+-	result = msgrcv(mq->id, messagebuffer, maxsize, desiredmsgtype, realflags);
++	result = msgrcv(mq->id, messagebuffer, size, desiredmsgtype, realflags);
+ 
+ 	if (result >= 0) {
+ 		/* got it! */

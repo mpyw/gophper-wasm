@@ -1,0 +1,36 @@
+diff --git a/ext/gd/gd.c b/ext/gd/gd.c
+index 527ef896..000f36b4 100644
+--- a/ext/gd/gd.c
++++ b/ext/gd/gd.c
+@@ -4399,26 +4399,27 @@ PHP_FUNCTION(imageresolution)
+ 
+ 	im = php_gd_libgdimageptr_from_zval_p(IM);
+ 
++	/* GOPHPER: ZEND_LONG_UINT_OVFL, as these are ints and no sizes. */
+ 	if (!res_x_is_null && !res_y_is_null) {
+-		if (res_x < 0 || ZEND_SIZE_T_UINT_OVFL(res_x)) {
++		if (res_x < 0 || ZEND_LONG_UINT_OVFL(res_x)) {
+ 			zend_argument_value_error(2, "must be between 0 and %u", UINT_MAX);
+ 			RETURN_THROWS();
+ 		}
+-		if (res_y < 0 || ZEND_SIZE_T_UINT_OVFL(res_y)) {
++		if (res_y < 0 || ZEND_LONG_UINT_OVFL(res_y)) {
+ 			zend_argument_value_error(3, "must be between 0 and %u", UINT_MAX);
+ 			RETURN_THROWS();
+ 		}
+ 		gdImageSetResolution(im, res_x, res_y);
+ 		RETURN_TRUE;
+ 	} else if (!res_x_is_null && res_y_is_null) {
+-		if (res_x < 0 || ZEND_SIZE_T_UINT_OVFL(res_x)) {
++		if (res_x < 0 || ZEND_LONG_UINT_OVFL(res_x)) {
+ 			zend_argument_value_error(2, "must be between 0 and %u", UINT_MAX);
+ 			RETURN_THROWS();
+ 		}
+ 		gdImageSetResolution(im, res_x, res_x);
+ 		RETURN_TRUE;
+ 	} else if (res_x_is_null && !res_y_is_null) {
+-		if (res_y < 0 || ZEND_SIZE_T_UINT_OVFL(res_y)) {
++		if (res_y < 0 || ZEND_LONG_UINT_OVFL(res_y)) {
+ 			zend_argument_value_error(3, "must be between 0 and %u", UINT_MAX);
+ 			RETURN_THROWS();
+ 		}

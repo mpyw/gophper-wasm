@@ -1,0 +1,19 @@
+diff --git a/main/php_streams.h b/main/php_streams.h
+index 093685c1..fcd1c1d9 100644
+--- a/main/php_streams.h
++++ b/main/php_streams.h
+@@ -465,12 +465,12 @@ END_EXTERN_C()
+ #define PHP_STREAM_OPTION_TRUNCATE_API		10
+ 
+ #define PHP_STREAM_TRUNCATE_SUPPORTED	0
+-#define PHP_STREAM_TRUNCATE_SET_SIZE	1	/* ptrparam is a pointer to a size_t */
++#define PHP_STREAM_TRUNCATE_SET_SIZE	1	/* GOPHPER: ptrparam is a pointer to a zend_off_t: a file may be above SIZE_MAX. */
+ 
+ #define php_stream_truncate_supported(stream)	(php_stream_set_option((stream), PHP_STREAM_OPTION_TRUNCATE_API, PHP_STREAM_TRUNCATE_SUPPORTED, NULL) == PHP_STREAM_OPTION_RETURN_OK ? 1 : 0)
+ 
+ BEGIN_EXTERN_C()
+-PHPAPI int php_stream_truncate_set_size(php_stream *stream, size_t newsize);
++PHPAPI int php_stream_truncate_set_size(php_stream *stream, zend_off_t newsize);
+ END_EXTERN_C()
+ 
+ #define PHP_STREAM_OPTION_META_DATA_API		11 /* ptrparam is a zval* to which to add metadata information */

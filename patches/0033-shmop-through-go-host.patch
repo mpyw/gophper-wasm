@@ -1,0 +1,50 @@
+diff --git a/ext/shmop/shmop.c b/ext/shmop/shmop.c
+index 7d01bd84..f020300c 100644
+--- a/ext/shmop/shmop.c
++++ b/ext/shmop/shmop.c
+@@ -201,7 +201,9 @@ PHP_FUNCTION(shmop_open)
+ 		goto err;
+ 	}
+ 
+-	shmop->addr = shmat(shmop->shmid, 0, shmop->shmatflg);
++	/* GOPHPER: the segment is in the Go host, out of reach of a pointer. No
++	 * copy of it is needed, as reads and writes go to the host. */
++	shmop->addr = shmat(shmop->shmid, 0, shmop->shmatflg | SHM_GOPHPER_NOCOPY);
+ 	if (shmop->addr == (char*) -1) {
+ 		php_error_docref(NULL, E_WARNING, "Unable to attach to shared memory segment \"%s\"", strerror(errno));
+ 		goto err;
+@@ -222,7 +224,6 @@ PHP_FUNCTION(shmop_read)
+ 	zval *shmid;
+ 	zend_long start, count;
+ 	php_shmop *shmop;
+-	char *startaddr;
+ 	zend_string *return_string;
+ 
+ 	if (zend_parse_parameters(ZEND_NUM_ARGS(), "Oll", &shmid, shmop_ce, &start, &count) == FAILURE) {
+@@ -241,13 +242,15 @@ PHP_FUNCTION(shmop_read)
+ 		RETURN_THROWS();
+ 	}
+ 
+-	startaddr = shmop->addr + start;
+ 	zend_long bytes = count ? count : shmop->size - start;
+ 
+-	return_string = zend_string_finit(startaddr, bytes, /* persistent */ false, /* fallible */ true);
++	/* GOPHPER: read from the host. The size may be above SIZE_MAX. */
++	return_string = zend_string_safe_falloc(zend_long_to_size(bytes), 1, 0, /* persistent */ false, /* fallible */ true);
+ 	if (UNEXPECTED(!return_string)) {
+ 		RETURN_OOM();
+ 	}
++	gophper_shm_read(shmop->addr, start, ZSTR_VAL(return_string), ZSTR_LEN(return_string));
++	ZSTR_VAL(return_string)[ZSTR_LEN(return_string)] = '\0';
+ 
+ 	RETURN_NEW_STR(return_string);
+ }
+@@ -306,7 +309,7 @@ PHP_FUNCTION(shmop_write)
+ 	}
+ 
+ 	writesize = ((zend_long)ZSTR_LEN(data) < shmop->size - offset) ? (zend_long)ZSTR_LEN(data) : shmop->size - offset;
+-	memcpy(shmop->addr + offset, ZSTR_VAL(data), writesize);
++	gophper_shm_write(shmop->addr, offset, ZSTR_VAL(data), writesize); /* GOPHPER: the segment is in the host */
+ 
+ 	RETURN_LONG(writesize);
+ }

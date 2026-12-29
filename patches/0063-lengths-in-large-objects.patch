@@ -1,0 +1,13 @@
+diff --git a/ext/pgsql/pgsql.c b/ext/pgsql/pgsql.c
+index 7582c850..7c83bba1 100644
+--- a/ext/pgsql/pgsql.c
++++ b/ext/pgsql/pgsql.c
+@@ -2791,7 +2791,7 @@ PHP_FUNCTION(pg_lo_read)
+ 		RETURN_THROWS();
+ 	}
+ 
+-	buf = zend_string_alloc(buffer_length, 0);
++	buf = zend_string_alloc(zend_long_to_size(buffer_length), 0); /* GOPHPER: it may be above SIZE_MAX */
+ 	if ((nbytes = lo_read((PGconn *)pgsql->conn, pgsql->lofd, ZSTR_VAL(buf), ZSTR_LEN(buf)))<0) {
+ 		zend_string_efree(buf);
+ 		RETURN_FALSE;

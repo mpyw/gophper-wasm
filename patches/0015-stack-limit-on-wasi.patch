@@ -1,0 +1,42 @@
+diff --git a/Zend/zend_call_stack.c b/Zend/zend_call_stack.c
+index e6e90851..be3b7a95 100644
+--- a/Zend/zend_call_stack.c
++++ b/Zend/zend_call_stack.c
+@@ -111,6 +111,13 @@ ZEND_API void zend_call_stack_init(void) {
+ 				base = zend_call_stack_position();
+ 			}
+ 			EG(stack_base) = base;
++#ifdef __wasi__
++			/* GOPHPER: there is no more stack than this, and nothing below it. */
++			if (EG(call_stack).max_size < (size_t) EG(max_allowed_stack_size)) {
++				EG(stack_limit) = zend_call_stack_limit(base, EG(call_stack).max_size, EG(reserved_stack_size));
++				break;
++			}
++#endif
+ 			EG(stack_limit) = zend_call_stack_limit(base, EG(max_allowed_stack_size), EG(reserved_stack_size));
+ 			break;
+ 		}
+@@ -865,9 +872,23 @@ static bool zend_call_stack_get_aix(zend_call_stack *stack)
+ }
+ #endif /* defined(_AIX) */
+ 
++#ifdef __wasi__
++/* GOPHPER: the linker lays out the stack, and names both ends of it. */
++extern unsigned char __stack_low;
++extern unsigned char __stack_high;
++#endif
++
+ /** Get the stack information for the calling thread */
+ ZEND_API bool zend_call_stack_get(zend_call_stack *stack)
+ {
++#ifdef __wasi__
++	stack->base = &__stack_high;
++	/* scripts/stackguard/ ends the run when 64 KiB are left. PHP's own error
++	 * has to come first. */
++	stack->max_size = (size_t) (&__stack_high - &__stack_low) - 96 * 1024;
++	return true;
++#endif
++
+ 	if (zend_call_stack_get_linux(stack)) {
+ 		return true;
+ 	}

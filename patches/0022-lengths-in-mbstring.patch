@@ -1,0 +1,81 @@
+diff --git a/ext/mbstring/mbstring.c b/ext/mbstring/mbstring.c
+index eb05a098..a70a4315 100644
+--- a/ext/mbstring/mbstring.c
++++ b/ext/mbstring/mbstring.c
+@@ -1908,7 +1908,7 @@ static inline bool php_mb_is_no_encoding_utf8(enum mbfl_no_encoding no_enc)
+ 	return (no_enc >= mbfl_no_encoding_utf8 && no_enc <= mbfl_no_encoding_utf8_sb);
+ }
+ 
+-static unsigned char* offset_to_pointer_utf8(unsigned char *str, unsigned char *end, ssize_t offset) {
++static unsigned char* offset_to_pointer_utf8(unsigned char *str, unsigned char *end, zend_long offset) { /* GOPHPER: ssize_t has 32 bits, an int has 64. */
+ 	if (offset < 0) {
+ 		unsigned char *pos = end;
+ 		while (offset < 0) {
+@@ -1942,7 +1942,7 @@ static size_t pointer_to_offset_utf8(unsigned char *start, unsigned char *pos) {
+ 	return mb_fast_strlen_utf8(start, pos - start);
+ }
+ 
+-static size_t mb_find_strpos(zend_string *haystack, zend_string *needle, const mbfl_encoding *enc, ssize_t offset, bool reverse)
++static size_t mb_find_strpos(zend_string *haystack, zend_string *needle, const mbfl_encoding *enc, zend_long offset, bool reverse) /* GOPHPER: as above. */
+ {
+ 	size_t result;
+ 	zend_string *haystack_u8 = NULL, *needle_u8 = NULL;
+@@ -2420,7 +2420,7 @@ PHP_FUNCTION(mb_substr)
+ 	/* if "from" position is negative, count start position from the end
+ 	 * of the string */
+ 	if (from >= 0) {
+-		real_from = (size_t) from;
++		real_from = zend_long_to_size(from);
+ 	} else if (-from < mblen) {
+ 		real_from = mblen + from;
+ 	} else {
+@@ -2432,7 +2432,7 @@ PHP_FUNCTION(mb_substr)
+ 	if (len_is_null) {
+ 		real_len = MBFL_SUBSTR_UNTIL_END;
+ 	} else if (len >= 0) {
+-		real_len = (size_t) len;
++		real_len = zend_long_to_size(len);
+ 	} else if (real_from < mblen && -len < mblen - real_from) {
+ 		real_len = (mblen - real_from) + len;
+ 	} else {
+@@ -2494,6 +2494,13 @@ PHP_FUNCTION(mb_strcut)
+ 		RETURN_EMPTY_STRING();
+ 	}
+ 
++	/* GOPHPER: far past the end, string.val + from + len would wrap around in
++	 * 32 bits. No less than the length, as a cut within a character starts
++	 * before from. */
++	if (len > (zend_long) string.len) {
++		len = string.len;
++	}
++
+ 	if (enc->cut) {
+ 		RETURN_STR(enc->cut(string.val, from, len, string.val + string.len));
+ 	}
+@@ -2767,7 +2774,7 @@ PHP_FUNCTION(mb_strimwidth)
+ 		}
+ 	}
+ 
+-	zend_string *ret = mb_trim_string(str, trimmarker, enc, from, width);
++	zend_string *ret = mb_trim_string(str, trimmarker, enc, from, zend_long_to_size(width));
+ 	if (UNEXPECTED(ret == NULL)) {
+ 		RETURN_OOM();
+ 	}
+@@ -5996,7 +6003,7 @@ PHP_FUNCTION(mb_str_pad)
+ 
+ 	/* If resulting string turns out to be shorter than input string,
+ 	   we simply copy the input and return. */
+-	if (pad_to_length < 0 || (size_t)pad_to_length <= input_length) {
++	if (pad_to_length < 0 || (zend_ulong)pad_to_length <= input_length) { /* GOPHPER: an int may be above SIZE_MAX, here and below. */
+ 		RETURN_STR_COPY(input);
+ 	}
+ 
+@@ -6017,7 +6024,7 @@ PHP_FUNCTION(mb_str_pad)
+ 		RETURN_THROWS();
+ 	}
+ 
+-	size_t num_mb_pad_chars = pad_to_length - input_length;
++	size_t num_mb_pad_chars = zend_long_to_size(pad_to_length) - input_length;
+ 
+ 	/* We need to figure out the left/right padding lengths. */
+ 	size_t left_pad = 0, right_pad = 0; /* Initialize here to silence compiler warnings. */

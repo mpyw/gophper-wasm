@@ -1,0 +1,53 @@
+diff --git a/ext/standard/file.c b/ext/standard/file.c
+index b4eedd46..3e62a28e 100644
+--- a/ext/standard/file.c
++++ b/ext/standard/file.c
+@@ -436,7 +436,7 @@ PHP_FUNCTION(file_get_contents)
+ 		RETURN_FALSE;
+ 	}
+ 
+-	if ((contents = php_stream_copy_to_mem(stream, maxlen, 0)) != NULL) {
++	if ((contents = php_stream_copy_to_mem(stream, maxlen < 0 ? PHP_STREAM_COPY_ALL : zend_long_to_size(maxlen), 0)) != NULL) { /* GOPHPER: it may be above SIZE_MAX */
+ 		RETVAL_STR(contents);
+ 	} else {
+ 		RETVAL_EMPTY_STRING();
+@@ -947,8 +947,8 @@ PHPAPI PHP_FUNCTION(fgets)
+ 			RETURN_THROWS();
+ 		}
+ 
+-		str = zend_string_alloc(len, 0);
+-		buf = php_stream_get_line(stream, ZSTR_VAL(str), len, &line_len);
++		str = zend_string_alloc(zend_long_to_size(len), 0);
++		buf = php_stream_get_line(stream, ZSTR_VAL(str), zend_long_to_size(len), &line_len);
+ 		php_stream_error_operation_end_for_stream(stream);
+ 		if (buf == NULL) {
+ 			zend_string_efree(str);
+@@ -1053,7 +1053,7 @@ PHPAPI PHP_FUNCTION(fwrite)
+ 	} else if (maxlen <= 0) {
+ 		num_bytes = 0;
+ 	} else {
+-		num_bytes = MIN((size_t) maxlen, inputlen);
++		num_bytes = MIN((zend_ulong) maxlen, inputlen);
+ 	}
+ 
+ 	if (!num_bytes) {
+@@ -1655,7 +1655,7 @@ PHPAPI PHP_FUNCTION(fread)
+ 	}
+ 
+ 	php_stream_error_operation_begin();
+-	str = php_stream_read_to_str(stream, len);
++	str = php_stream_read_to_str(stream, zend_long_to_size(len));
+ 	php_stream_error_operation_end_for_stream(stream);
+ 	if (!str) {
+ 		RETURN_FALSE;
+@@ -1917,8 +1917,8 @@ PHP_FUNCTION(fgetcsv)
+ 			RETURN_FALSE;
+ 		}
+ 	} else {
+-		buf = emalloc(len + 1);
+-		if (php_stream_get_line(stream, buf, len + 1, &buf_len) == NULL) {
++		buf = emalloc(zend_long_to_size(len) + 1);
++		if (php_stream_get_line(stream, buf, zend_long_to_size(len) + 1, &buf_len) == NULL) {
+ 			efree(buf);
+ 			php_stream_error_operation_end_for_stream(stream);
+ 			RETURN_FALSE;

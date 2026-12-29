@@ -1,0 +1,22 @@
+diff --git a/ext/bcmath/libbcmath/src/bcmath.h b/ext/bcmath/libbcmath/src/bcmath.h
+index 970286b8..5db319e4 100644
+--- a/ext/bcmath/libbcmath/src/bcmath.h
++++ b/ext/bcmath/libbcmath/src/bcmath.h
+@@ -103,7 +103,7 @@ zend_string *bc_num2str_ex(bc_num num, size_t scale);
+ 
+ void bc_int2num(bc_num *num, int val);
+ 
+-long bc_num2long(bc_num num);
++zend_long bc_num2long(bc_num num); /* GOPHPER: long has 32 bits, here and in bc_raise. */
+ 
+ typedef enum {
+ 	BCMATH_EQUAL = 0,
+@@ -176,7 +176,7 @@ typedef enum {
+ 
+ raise_mod_status bc_raisemod(bc_num base, bc_num exponent, bc_num mod, bc_num *result, size_t scale);
+ 
+-bc_raise_status bc_raise(bc_num base, long exponent, bc_num *result, size_t scale);
++bc_raise_status bc_raise(bc_num base, zend_long exponent, bc_num *result, size_t scale);
+ 
+ void bc_raise_bc_exponent(bc_num base, bc_num exponent, bc_num *resul, size_t scale);
+ 

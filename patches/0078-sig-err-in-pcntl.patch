@@ -1,0 +1,13 @@
+diff --git a/ext/pcntl/pcntl_arginfo.h b/ext/pcntl/pcntl_arginfo.h
+index a9d6bb01..32db8a7f 100644
+--- a/ext/pcntl/pcntl_arginfo.h
++++ b/ext/pcntl/pcntl_arginfo.h
+@@ -338,7 +338,7 @@ static void register_pcntl_symbols(int module_number)
+ #endif
+ 	REGISTER_LONG_CONSTANT("SIG_IGN", LONG_CONST(SIG_IGN), CONST_PERSISTENT);
+ 	REGISTER_LONG_CONSTANT("SIG_DFL", LONG_CONST(SIG_DFL), CONST_PERSISTENT);
+-	REGISTER_LONG_CONSTANT("SIG_ERR", LONG_CONST(SIG_ERR), CONST_PERSISTENT);
++	REGISTER_LONG_CONSTANT("SIG_ERR", (zend_long) (intptr_t) SIG_ERR, CONST_PERSISTENT); /* GOPHPER: -1, where a pointer is narrower than an int */
+ 	REGISTER_LONG_CONSTANT("SIGHUP", LONG_CONST(SIGHUP), CONST_PERSISTENT);
+ 	REGISTER_LONG_CONSTANT("SIGINT", LONG_CONST(SIGINT), CONST_PERSISTENT);
+ 	REGISTER_LONG_CONSTANT("SIGQUIT", LONG_CONST(SIGQUIT), CONST_PERSISTENT);

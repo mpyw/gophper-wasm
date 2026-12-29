@@ -1,0 +1,14 @@
+diff --git a/main/php.h b/main/php.h
+index 826e97fd..3a5ddd81 100644
+--- a/main/php.h
++++ b/main/php.h
+@@ -44,6 +44,9 @@
+ # define PHP_OS_FAMILY			"Solaris"
+ #elif defined(_AIX)
+ # define PHP_OS_FAMILY			"AIX"
++#elif defined(__wasi__) /* GOPHPER: the host's, from compat/gophper_sys.c */
++# define PHP_OS_FAMILY			gophper_os_family()
++extern const char *gophper_os_family(void);
+ #elif defined(__linux__)
+ # define PHP_OS_FAMILY			"Linux"
+ #else

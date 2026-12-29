@@ -1,0 +1,33 @@
+diff --git a/Zend/zend_long.h b/Zend/zend_long.h
+index 303bacd0..aea81d8c 100644
+--- a/Zend/zend_long.h
++++ b/Zend/zend_long.h
+@@ -22,7 +22,8 @@
+ #include <stdint.h>
+ 
+ /* This is the heart of the whole int64 enablement in zval. */
+-#if defined(__x86_64__) || defined(__LP64__) || defined(_LP64) || defined(_WIN64)
++/* GOPHPER: wasm32 has 64-bit integer registers, so PHP's int has 64 bits, as on x32. */
++#if defined(__x86_64__) || defined(__LP64__) || defined(_LP64) || defined(_WIN64) || defined(__wasm32__)
+ # define ZEND_ENABLE_ZVAL_LONG64 1
+ #endif
+ 
+@@ -49,6 +50,18 @@ typedef int32_t zend_off_t;
+ # define SIZEOF_ZEND_LONG 4
+ #endif
+ 
++/* GOPHPER: a length from a script, as C's 32-bit size_t. One above that stays
++ * too large to allocate, with room to round it up. A cast would make 2**32+1
++ * a 1. */
++static inline size_t zend_long_to_size(zend_long n)
++{
++#if SIZE_MAX < INT64_MAX
++	return n > (zend_long) 0xf0000000 ? 0xf0000000 : (size_t) n;
++#else
++	return (size_t) n;
++#endif
++}
++
+ 
+ #ifdef ZEND_ENABLE_ZVAL_LONG64
+ # define ZEND_LONG_FMT "%" PRId64

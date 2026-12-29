@@ -1,0 +1,13 @@
+diff --git a/main/streams/plain_wrapper.c b/main/streams/plain_wrapper.c
+index 24427b41..0f242e07 100644
+--- a/main/streams/plain_wrapper.c
++++ b/main/streams/plain_wrapper.c
+@@ -1022,7 +1022,7 @@ static int php_stdiop_set_option(php_stream *stream, int option, int value, void
+ 					return fd == -1 ? PHP_STREAM_OPTION_RETURN_ERR : PHP_STREAM_OPTION_RETURN_OK;
+ 
+ 				case PHP_STREAM_TRUNCATE_SET_SIZE: {
+-					ptrdiff_t new_size = *(ptrdiff_t*)ptrparam;
++					zend_off_t new_size = *(zend_off_t*)ptrparam; /* GOPHPER: see php_streams.h. */
+ 					if (new_size < 0) {
+ 						return PHP_STREAM_OPTION_RETURN_ERR;
+ 					}

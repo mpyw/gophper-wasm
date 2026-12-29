@@ -1,0 +1,92 @@
+diff --git a/Zend/zend_execute.c b/Zend/zend_execute.c
+index e929bc41..9e3c41e7 100644
+--- a/Zend/zend_execute.c
++++ b/Zend/zend_execute.c
+@@ -2189,10 +2189,10 @@ static zend_never_inline void zend_assign_to_string_offset(zval *str, zval *dim,
+ 		}
+ 	}
+ 
+-	if ((size_t)offset >= ZSTR_LEN(s)) {
++	if ((zend_ulong)offset >= ZSTR_LEN(s)) { /* GOPHPER: an int may be above SIZE_MAX, here and below. */
+ 		/* Extend string if needed */
+ 		zend_long old_len = ZSTR_LEN(s);
+-		ZVAL_NEW_STR(str, zend_string_extend(s, (size_t)offset + 1, 0));
++		ZVAL_NEW_STR(str, zend_string_extend(s, zend_long_to_size(offset) + 1, 0));
+ 		memset(Z_STRVAL_P(str) + old_len, ' ', offset - old_len);
+ 		Z_STRVAL_P(str)[offset+1] = 0;
+ 	} else {
+@@ -3179,7 +3179,7 @@ static zend_always_inline void zend_fetch_dimension_address_read(zval *result, c
+ 		}
+ 		out:
+ 
+-		if (UNEXPECTED(ZSTR_LEN(str) < ((offset < 0) ? -(size_t)offset : ((size_t)offset + 1)))) {
++		if (UNEXPECTED(ZSTR_LEN(str) < ((offset < 0) ? -(zend_ulong)offset : ((zend_ulong)offset + 1)))) {
+ 			if (type != BP_VAR_IS) {
+ 				zend_error(E_WARNING, "Uninitialized string offset " ZEND_LONG_FMT, offset);
+ 				ZVAL_EMPTY_STRING(result);
+@@ -3340,7 +3340,7 @@ static zend_never_inline bool ZEND_FASTCALL zend_isset_dim_slow(const zval *cont
+ 			if (UNEXPECTED(lval < 0)) { /* Handle negative offset */
+ 				lval += (zend_long)Z_STRLEN_P(container);
+ 			}
+-			if (EXPECTED(lval >= 0) && (size_t)lval < Z_STRLEN_P(container)) {
++			if (EXPECTED(lval >= 0) && (zend_ulong)lval < Z_STRLEN_P(container)) {
+ 				return 1;
+ 			} else {
+ 				return 0;
+@@ -3379,7 +3379,7 @@ static zend_never_inline bool ZEND_FASTCALL zend_isempty_dim_slow(const zval *co
+ 			if (UNEXPECTED(lval < 0)) { /* Handle negative offset */
+ 				lval += (zend_long)Z_STRLEN_P(container);
+ 			}
+-			if (EXPECTED(lval >= 0) && (size_t)lval < Z_STRLEN_P(container)) {
++			if (EXPECTED(lval >= 0) && (zend_ulong)lval < Z_STRLEN_P(container)) {
+ 				return (Z_STRVAL_P(container)[lval] == '0');
+ 			} else {
+ 				return 1;
+@@ -4354,12 +4354,31 @@ ZEND_API ZEND_COLD void ZEND_FASTCALL zend_fcall_interrupt(zend_execute_data *ca
+ 	}
+ }
+ 
++#ifdef __wasi__
++/* GOPHPER: the Go runtime never preempts the translated code. A loop that
++ * calls nothing else held off Go's stop-the-world GC, and with it the timer
++ * whose interrupt would end the loop, so the whole process hung. Calling
++ * the host every so often lets Go preempt the instance's goroutine. */
++__attribute__((import_module("gophper"), import_name("yield"))) void gophper_host_yield(void);
++static uint32_t gophper_yield_countdown = 1 << 16;
++# define GOPHPER_VM_YIELD() do { \
++		if (UNEXPECTED(--gophper_yield_countdown == 0)) { \
++			gophper_yield_countdown = 1 << 16; \
++			gophper_host_yield(); \
++		} \
++	} while (0)
++#else
++# define GOPHPER_VM_YIELD()
++#endif
++
+ #define ZEND_VM_INTERRUPT_CHECK() do { \
++		GOPHPER_VM_YIELD(); \
+ 		if (UNEXPECTED(zend_atomic_bool_load_ex(&EG(vm_interrupt)))) { \
+ 			ZEND_VM_INTERRUPT(); \
+ 		} \
+ 	} while (0)
+ 
++
+ #if ZEND_VM_KIND == ZEND_VM_KIND_TAILCALL
+ # define ZEND_VM_KIND_TAILCALL_SAVE_OPLINE() SAVE_OPLINE()
+ #else
+@@ -4367,6 +4386,7 @@ ZEND_API ZEND_COLD void ZEND_FASTCALL zend_fcall_interrupt(zend_execute_data *ca
+ #endif
+ 
+ #define ZEND_VM_LOOP_INTERRUPT_CHECK() do { \
++		GOPHPER_VM_YIELD(); \
+ 		if (UNEXPECTED(zend_atomic_bool_load_ex(&EG(vm_interrupt)))) { \
+ 			ZEND_VM_KIND_TAILCALL_SAVE_OPLINE(); \
+ 			ZEND_VM_LOOP_INTERRUPT(); \
+@@ -4374,6 +4394,7 @@ ZEND_API ZEND_COLD void ZEND_FASTCALL zend_fcall_interrupt(zend_execute_data *ca
+ 	} while (0)
+ 
+ #define ZEND_VM_FCALL_INTERRUPT_CHECK(call) do { \
++		GOPHPER_VM_YIELD(); \
+ 		if (UNEXPECTED(zend_atomic_bool_load_ex(&EG(vm_interrupt)))) { \
+ 			zend_fcall_interrupt(call); \
+ 		} \

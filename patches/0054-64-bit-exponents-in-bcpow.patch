@@ -1,0 +1,40 @@
+diff --git a/ext/bcmath/libbcmath/src/raise.c b/ext/bcmath/libbcmath/src/raise.c
+index ef391483..cb3b68f2 100644
+--- a/ext/bcmath/libbcmath/src/raise.c
++++ b/ext/bcmath/libbcmath/src/raise.c
+@@ -62,7 +62,7 @@ static inline size_t bc_square_vector_ex(BC_VECTOR **base_vector, size_t base_ar
+ 
+ /* Use "exponentiation by squaring". This is the fast path when the results are small. */
+ static inline bc_num bc_fast_raise(
+-	const char *base_end, long exponent, size_t base_len, size_t power_len, size_t power_scale, size_t power_full_len)
++	const char *base_end, zend_long exponent, size_t base_len, size_t power_len, size_t power_scale, size_t power_full_len)
+ {
+ 	BC_VECTOR base_vector = 0;
+ 
+@@ -99,7 +99,7 @@ static inline bc_num bc_fast_raise(
+ 
+ /* Use "exponentiation by squaring". This is the standard path. */
+ static bc_num bc_standard_raise(
+-	const char *base_ptr, const char *base_end, long exponent, size_t base_len, size_t power_scale)
++	const char *base_ptr, const char *base_end, zend_long exponent, size_t base_len, size_t power_scale)
+ {
+ 	/* Remove the leading zeros as they will be filled in later. */
+ 	while (*base_ptr == 0) {
+@@ -170,7 +170,7 @@ static bc_num bc_standard_raise(
+ /* Raise "base" to the "exponent" power.  The result is placed in RESULT.
+    Maximum exponent is LONG_MAX.  If a "exponent" is not an integer,
+    only the integer part is used.  */
+-bc_raise_status bc_raise(bc_num base, long exponent, bc_num *result, size_t scale) {
++bc_raise_status bc_raise(bc_num base, zend_long exponent, bc_num *result, size_t scale) {
+ 	size_t rscale;
+ 	bool is_neg;
+ 
+@@ -266,7 +266,7 @@ void bc_raise_bc_exponent(bc_num base, bc_num expo, bc_num *result, size_t scale
+ 	/* Exponent must not have fractional part */
+ 	assert(expo->n_scale == 0);
+ 
+-	long exponent = bc_num2long(expo);
++	zend_long exponent = bc_num2long(expo); /* GOPHPER: long has 32 bits. */
+ 	/* Exponent must be properly convertable to long */
+ 	if (exponent == 0 && (expo->n_len > 1 || expo->n_value[0] != 0)) {
+ 		assert(false && "Exponent is not well formed in internal call");

@@ -1,0 +1,31 @@
+diff --git a/ext/bcmath/libbcmath/src/round.c b/ext/bcmath/libbcmath/src/round.c
+index 86cc7d08..c4ec8577 100644
+--- a/ext/bcmath/libbcmath/src/round.c
++++ b/ext/bcmath/libbcmath/src/round.c
+@@ -34,7 +34,7 @@ size_t bc_round(bc_num num, zend_long precision, zend_enum_RoundingMode mode, bc
+ 	*/
+ 
+ 	/* e.g. value is 0.1 and precision is -3, ret is 0 or 1000  */
+-	if (precision < 0 && num->n_len < (size_t) (-(precision + Z_L(1))) + 1) {
++	if (precision < 0 && num->n_len < (zend_ulong) (-(precision + Z_L(1))) + 1) /* GOPHPER: size_t has 32 bits. */ {
+ 		switch (mode) {
+ 			case ZEND_ENUM_RoundingMode_HalfAwayFromZero:
+ 			case ZEND_ENUM_RoundingMode_HalfTowardsZero:
+@@ -70,7 +70,7 @@ size_t bc_round(bc_num num, zend_long precision, zend_enum_RoundingMode mode, bc
+ 		/* If precision is -3, it becomes 1000. Negate in unsigned space so
+ 		 * precision == ZEND_LONG_MIN doesn't overflow signed long. */
+ 		zend_ulong magnitude = -(zend_ulong) precision;
+-		*result = bc_new_num((size_t) magnitude + 1, 0);
++		*result = bc_new_num(zend_long_to_size((zend_long) MIN(magnitude, (zend_ulong) ZEND_LONG_MAX)) + 1, 0); /* GOPHPER: it may be above SIZE_MAX */
+ 		(*result)->n_value[0] = 1;
+ 		(*result)->n_sign = num->n_sign;
+ 		return 0;
+@@ -81,7 +81,7 @@ size_t bc_round(bc_num num, zend_long precision, zend_enum_RoundingMode mode, bc
+ 		if (num->n_scale == precision) {
+ 			*result = bc_copy_num(num);
+ 		} else if(num->n_scale < precision) {
+-			*result = bc_new_num(num->n_len, precision);
++			*result = bc_new_num(num->n_len, zend_long_to_size(precision)); /* GOPHPER: it may be above SIZE_MAX */
+ 			(*result)->n_sign = num->n_sign;
+ 			memcpy((*result)->n_value, num->n_value, num->n_len + num->n_scale);
+ 		}

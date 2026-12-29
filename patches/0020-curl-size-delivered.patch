@@ -1,0 +1,17 @@
+diff --git a/ext/curl/interface.c b/ext/curl/interface.c
+index f56fcdce..3354fd2a 100644
+--- a/ext/curl/interface.c
++++ b/ext/curl/interface.c
+@@ -2552,8 +2552,10 @@ PHP_FUNCTION(curl_getinfo)
+ 			CAAD("size_download", d_code);
+ 		}
+ #if LIBCURL_VERSION_NUM >= 0x081400 /* Available since 8.20.0 */
+-		if (curl_easy_getinfo(ch->cp, CURLINFO_SIZE_DELIVERED , &l_code) == CURLE_OK) {
+-			CAAL("size_delivered", l_code);
++		/* GOPHPER: curl writes a curl_off_t here, which is wider than a long. */
++		curl_off_t size_delivered;
++		if (curl_easy_getinfo(ch->cp, CURLINFO_SIZE_DELIVERED , &size_delivered) == CURLE_OK) {
++			CAAL("size_delivered", size_delivered);
+ 		}
+ #endif
+ 		if (curl_easy_getinfo(ch->cp, CURLINFO_SPEED_DOWNLOAD, &d_code) == CURLE_OK) {

@@ -1,0 +1,18 @@
+diff --git a/main/main.stub.php b/main/main.stub.php
+index af19a7f7..0bd2ce6d 100644
+--- a/main/main.stub.php
++++ b/main/main.stub.php
+@@ -62,11 +62,13 @@
+ /**
+  * @var string
+  * @cvalue PHP_OS_STR
++ * @no-file-cache GOPHPER: another host may read the file
+  */
+ const PHP_OS = UNKNOWN;
+ /**
+  * @var string
+  * @cvalue PHP_OS_FAMILY
++ * @no-file-cache GOPHPER: see PHP_OS
+  */
+ const PHP_OS_FAMILY = UNKNOWN;
+ /**

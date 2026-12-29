@@ -1,0 +1,34 @@
+diff --git a/ext/sysvshm/php_sysvshm.h b/ext/sysvshm/php_sysvshm.h
+index b47a70c4..5bc35e81 100644
+--- a/ext/sysvshm/php_sysvshm.h
++++ b/ext/sysvshm/php_sysvshm.h
+@@ -37,19 +37,23 @@ typedef struct {
+ 	zend_long init_mem;
+ } sysvshm_module;
+ 
++/* GOPHPER: size_t has 32 bits here. With 64, a segment has the layout of a
++ * 64-bit PHP, so that the same variables fit in the same size. */
++typedef uint64_t sysvshm_size_t;
++
+ typedef struct {
+ 	zend_long key;
+-	size_t length;
+-	size_t next;
++	sysvshm_size_t length;
++	sysvshm_size_t next;
+ 	char mem;
+ } sysvshm_chunk;
+ 
+ typedef struct {
+ 	char magic[8];
+-	size_t start;
+-	size_t end;
+-	size_t free;
+-	size_t total;
++	sysvshm_size_t start;
++	sysvshm_size_t end;
++	sysvshm_size_t free;
++	sysvshm_size_t total;
+ } sysvshm_chunk_head;
+ 
+ typedef struct {

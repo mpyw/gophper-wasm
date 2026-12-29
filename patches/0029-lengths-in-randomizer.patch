@@ -1,0 +1,22 @@
+diff --git a/ext/random/randomizer.c b/ext/random/randomizer.c
+index 4c5ff34c..ecbd4125 100644
+--- a/ext/random/randomizer.c
++++ b/ext/random/randomizer.c
+@@ -271,7 +271,7 @@ PHP_METHOD(Random_Randomizer, getBytes)
+ 		RETURN_THROWS();
+ 	}
+ 
+-	size_t length = (size_t)user_length;
++	size_t length = zend_long_to_size(user_length);	/* GOPHPER: it may be above SIZE_MAX */
+ 	retval = zend_string_alloc(length, 0);
+ 
+ 	php_random_result result;
+@@ -424,7 +424,7 @@ PHP_METHOD(Random_Randomizer, getBytesFromString)
+ 		RETURN_THROWS();
+ 	}
+ 
+-	size_t length = (size_t)user_length;
++	size_t length = zend_long_to_size(user_length);	/* GOPHPER: it may be above SIZE_MAX */
+ 	retval = zend_string_alloc(length, 0);
+ 
+ 	if (max_offset > 0xff) {

@@ -1,0 +1,16 @@
+diff --git a/main/streams/userspace.c b/main/streams/userspace.c
+index b42d7f00..d32ffb33 100644
+--- a/main/streams/userspace.c
++++ b/main/streams/userspace.c
+@@ -978,9 +978,9 @@ static int user_stream_set_truncation(php_stream *stream, const php_userstream_d
+ 		return is_callable ? PHP_STREAM_OPTION_RETURN_OK : PHP_STREAM_OPTION_RETURN_ERR;
+ 	}
+ 	ZEND_ASSERT(value == PHP_STREAM_TRUNCATE_SET_SIZE);
+-	ptrdiff_t new_size = *(ptrdiff_t*) ptrparam;
++	zend_off_t new_size = *(zend_off_t*) ptrparam; /* GOPHPER: see php_streams.h. */
+ 
+-	if (UNEXPECTED(new_size < 0 || new_size > (ptrdiff_t)LONG_MAX)) {
++	if (UNEXPECTED(new_size < 0 || new_size > ZEND_LONG_MAX)) {
+ 		/* bad new size */
+ 		zend_string_release_ex(func_name, false);
+ 		return PHP_STREAM_OPTION_RETURN_ERR;

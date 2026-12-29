@@ -1,0 +1,3 @@
+package p12
+import _"github.com/mpyw/gophper-wasm/php/p11"
+var _consts=[9]uintptr{26958060,28088604,28088665,28089432,28089368,27830736,28093300,23769696,28254668}

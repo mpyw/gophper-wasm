@@ -1,0 +1,31 @@
+diff --git a/ext/standard/math.c b/ext/standard/math.c
+index 20286870..47336c51 100644
+--- a/ext/standard/math.c
++++ b/ext/standard/math.c
+@@ -1234,7 +1234,7 @@ PHPAPI zend_string *_php_math_number_format_ex(double d, int dec, const char *de
+ 	 * we requested due to internal buffer limitations */
+ 	if (dec) {
+ 		size_t declen = (dp ? s - dp : 0);
+-		size_t topad = (size_t)dec > declen ? dec - declen : 0;
++		size_t topad = (zend_ulong)dec > declen ? dec - declen : 0; /* GOPHPER: an int may be above SIZE_MAX, here and below. */
+ 
+ 		/* pad with '0's */
+ 		while (topad--) {
+@@ -1314,7 +1314,7 @@ PHPAPI zend_string *_php_math_number_format_long(zend_long num, zend_long dec, c
+ 	// rounding the number
+ 	if (dec < 0) {
+ 		// Check rounding to more negative places than possible
+-		if (dec < -(sizeof(powers) / sizeof(powers[0]) - 1)) {
++		if (dec < -(zend_long)(sizeof(powers) / sizeof(powers[0]) - 1)) { /* GOPHPER: size_t is narrower than an int. */
+ 			tmpnum = 0;
+ 		} else {
+ 			power = powers[-dec];
+@@ -1361,7 +1361,7 @@ PHPAPI zend_string *_php_math_number_format_long(zend_long num, zend_long dec, c
+ 
+ 	/* copy the decimal places. */
+ 	if (dec > 0) {
+-		topad = (size_t)dec;
++		topad = zend_long_to_size(dec);
+ 
+ 		/* pad with '0's */
+ 		while (topad--) {

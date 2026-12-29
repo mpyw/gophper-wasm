@@ -1,0 +1,13 @@
+diff --git a/ext/bz2/bz2.c b/ext/bz2/bz2.c
+index dd1b87d2..81000432 100644
+--- a/ext/bz2/bz2.c
++++ b/ext/bz2/bz2.c
+@@ -341,7 +341,7 @@ PHP_FUNCTION(bzread)
+ 		RETURN_THROWS();
+ 	}
+ 
+-	data = php_stream_read_to_str(stream, len);
++	data = php_stream_read_to_str(stream, zend_long_to_size(len)); /* GOPHPER: it may be above SIZE_MAX */
+ 	if (!data) {
+ 		RETURN_FALSE;
+ 	}

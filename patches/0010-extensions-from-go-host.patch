@@ -1,0 +1,19 @@
+diff --git a/main/main.c b/main/main.c
+index 1403ad93..da483887 100644
+--- a/main/main.c
++++ b/main/main.c
+@@ -2338,6 +2338,14 @@ zend_result php_module_startup(sapi_module_struct *sf, zend_module_entry *additi
+ 	 */
+ 	php_ini_register_extensions();
+ 	zend_startup_modules();
++#ifdef __wasi__
++	/* GOPHPER: register the extensions written in Go, once PHP's own are
++	 * in, so that a clash with one is found. */
++	{
++		extern void gophper_ext_register(void);
++		gophper_ext_register();
++	}
++#endif
+ 
+ 	/* start Zend extensions */
+ 	zend_startup_extensions();

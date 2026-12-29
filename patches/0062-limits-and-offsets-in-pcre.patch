@@ -1,0 +1,70 @@
+diff --git a/ext/pcre/php_pcre.c b/ext/pcre/php_pcre.c
+index fd239eb8..e0e32c83 100644
+--- a/ext/pcre/php_pcre.c
++++ b/ext/pcre/php_pcre.c
+@@ -1226,13 +1226,13 @@ PHPAPI void php_pcre_match_impl(pcre_cache_entry *pce, zend_string *subject_str,
+ 
+ 	/* Negative offset counts from the end of the string. */
+ 	if (start_offset < 0) {
+-		if ((PCRE2_SIZE)-start_offset <= subject_len) {
++		if (-(zend_ulong)start_offset <= subject_len) { /* GOPHPER: size_t has 32 bits. */
+ 			start_offset2 = subject_len + start_offset;
+ 		} else {
+ 			start_offset2 = 0;
+ 		}
+ 	} else {
+-		start_offset2 = (PCRE2_SIZE)start_offset;
++		start_offset2 = zend_long_to_size(start_offset); /* GOPHPER: it may be above SIZE_MAX */
+ 	}
+ 
+ 	if (start_offset2 > subject_len) {
+@@ -1649,6 +1649,13 @@ static zend_string *preg_do_repl_func(zend_fcall_info *fci, zend_fcall_info_cach
+ 	return result_str;
+ }
+ 
++/* GOPHPER: a limit from a script, as size_t, which has 32 bits. A negative one,
++ * and one above it, is no limit. A cast would make 2**32 a 0. */
++static size_t php_pcre_limit(zend_long limit)
++{
++	return limit < 0 || limit > (zend_long) INT32_MAX ? SIZE_MAX : (size_t) limit;
++}
++
+ /* {{{ php_pcre_replace */
+ PHPAPI zend_string *php_pcre_replace(zend_string *regex,
+ 							  zend_string *subject_str,
+@@ -2310,7 +2317,7 @@ static size_t php_preg_replace_func_impl(zval *return_value,
+ 
+ 	if (subject_str) {
+ 		result = php_replace_in_subject_func(
+-			regex_str, regex_ht, fci, fcc, subject_str, limit_val, &replace_count, flags);
++			regex_str, regex_ht, fci, fcc, subject_str, php_pcre_limit(limit_val), &replace_count, flags);
+ 		if (result != NULL) {
+ 			RETVAL_STR(result);
+ 		} else {
+@@ -2337,7 +2344,7 @@ static size_t php_preg_replace_func_impl(zval *return_value,
+ 			}
+ 
+ 			result = php_replace_in_subject_func(
+-				regex_str, regex_ht, fci, fcc, subject_entry_str, limit_val, &replace_count, flags);
++				regex_str, regex_ht, fci, fcc, subject_entry_str, php_pcre_limit(limit_val), &replace_count, flags);
+ 			if (result != NULL) {
+ 				/* Add to return array */
+ 				ZVAL_STR(&zv, result);
+@@ -2376,7 +2383,7 @@ static void _preg_replace_common(
+ 	if (subject_str) {
+ 		old_replace_count = replace_count;
+ 		result = php_replace_in_subject(regex_str, regex_ht, replace_str, replace_ht,
+-			subject_str, limit, &replace_count);
++			subject_str, php_pcre_limit(limit), &replace_count);
+ 		if (result != NULL) {
+ 			if (!is_filter || replace_count > old_replace_count) {
+ 				RETVAL_STR(result);
+@@ -2405,7 +2412,7 @@ static void _preg_replace_common(
+ 			zend_string *tmp_subject_entry_str;
+ 			zend_string *subject_entry_str = zval_get_tmp_string(subject_entry, &tmp_subject_entry_str);
+ 			result = php_replace_in_subject(regex_str, regex_ht, replace_str, replace_ht,
+-				subject_entry_str, limit, &replace_count);
++				subject_entry_str, php_pcre_limit(limit), &replace_count);
+ 
+ 			if (result != NULL) {
+ 				if (!is_filter || replace_count > old_replace_count) {

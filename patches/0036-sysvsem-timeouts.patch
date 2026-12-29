@@ -1,0 +1,40 @@
+diff --git a/ext/sysvsem/sysvsem.c b/ext/sysvsem/sysvsem.c
+index 96efd060..059aaf7c 100644
+--- a/ext/sysvsem/sysvsem.c
++++ b/ext/sysvsem/sysvsem.c
+@@ -137,6 +137,15 @@ static void sysvsem_free_obj(zend_object *object)
+ }
+ /* }}} */
+ 
++/* GOPHPER: whether to give up on a semop() that failed. The host ends it with
++ * EINTR at a timeout too, and with EIO once the run is over. Trying again
++ * would keep the script from its end, and going on in sem_get() would release
++ * a SYSVSEM_SETVAL that another instance holds. */
++static bool php_sysvsem_is_over(void)
++{
++	return errno == EIO || zend_atomic_bool_load_ex(&EG(timed_out));
++}
++
+ /* {{{ PHP_MINIT_FUNCTION */
+ PHP_MINIT_FUNCTION(sysvsem)
+ {
+@@ -224,6 +233,9 @@ PHP_FUNCTION(sem_get)
+ 	sop[2].sem_op  = 1;
+ 	sop[2].sem_flg = SEM_UNDO;
+ 	while (semop(semid, sop, 3) == -1) {
++		if (php_sysvsem_is_over()) { /* GOPHPER: see there */
++			RETURN_FALSE;
++		}
+ 		if (errno != EINTR) {
+ 			php_error_docref(NULL, E_WARNING, "Failed acquiring SYSVSEM_SETVAL for key 0x" ZEND_XLONG_FMT ": %s", key_arg, strerror(errno));
+ 			break;
+@@ -298,6 +310,9 @@ static void php_sysvsem_semop(INTERNAL_FUNCTION_PARAMETERS, bool acquire)
+ 	sop.sem_flg = SEM_UNDO | (nowait ? IPC_NOWAIT : 0);
+ 
+ 	while (semop(sem_ptr->semid, &sop, 1) == -1) {
++		if (php_sysvsem_is_over()) { /* GOPHPER: see there */
++			RETURN_FALSE;
++		}
+ 		if (errno != EINTR) {
+ 			if (errno != EAGAIN) {
+ 				php_error_docref(NULL, E_WARNING, "Failed to %s key 0x%x: %s", acquire ? "acquire" : "release", sem_ptr->key, strerror(errno));

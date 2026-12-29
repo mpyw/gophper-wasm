@@ -1,0 +1,40 @@
+diff --git a/ext/iconv/iconv.c b/ext/iconv/iconv.c
+index 98cac27a..ae8755be 100644
+--- a/ext/iconv/iconv.c
++++ b/ext/iconv/iconv.c
+@@ -676,7 +676,7 @@ static php_iconv_err_t _php_iconv_substr(smart_str *pretval,
+ 		if ((offset += total_len) < 0) {
+ 			offset = 0;
+ 		}
+-	} else if ((size_t)offset > total_len) {
++	} else if ((zend_ulong)offset > total_len) { /* GOPHPER: an int may be above SIZE_MAX, here and below. */
+ 		offset = total_len;
+ 	}
+ 
+@@ -684,7 +684,7 @@ static php_iconv_err_t _php_iconv_substr(smart_str *pretval,
+ 		if ((len += (total_len - offset)) < 0) {
+ 			len = 0;
+ 		}
+-	} else if ((size_t)len > total_len) {
++	} else if ((zend_ulong)len > total_len) {
+ 		len = total_len;
+ 	}
+ 
+@@ -1973,7 +1973,7 @@ PHP_FUNCTION(iconv_strpos)
+ 
+ 	err = _php_iconv_strpos(
+ 		&retval, ZSTR_VAL(haystk), ZSTR_LEN(haystk), ZSTR_VAL(ndl), ZSTR_LEN(ndl),
+-		offset, charset, /* reverse */ false);
++		zend_long_to_size(offset), charset, /* reverse */ false); /* GOPHPER: it may be above SIZE_MAX */
+ 	_php_iconv_show_error(err, GENERIC_SUPERSET_NAME, charset);
+ 
+ 	if (err == PHP_ICONV_ERR_SUCCESS && retval != (size_t)-1) {
+@@ -2107,7 +2107,7 @@ PHP_FUNCTION(iconv_mime_encode)
+ 	}
+ 
+ 	err = _php_iconv_mime_encode(&retval, ZSTR_VAL(field_name), ZSTR_LEN(field_name),
+-		ZSTR_VAL(field_value), ZSTR_LEN(field_value), line_len, lfchars, scheme_id,
++		ZSTR_VAL(field_value), ZSTR_LEN(field_value), zend_long_to_size(line_len) /* GOPHPER: it may be above SIZE_MAX */, lfchars, scheme_id,
+ 		out_charset, in_charset);
+ 	_php_iconv_show_error(err, out_charset, in_charset);
+ 

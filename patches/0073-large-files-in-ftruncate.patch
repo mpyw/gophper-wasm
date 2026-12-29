@@ -1,0 +1,13 @@
+diff --git a/main/streams/streams.c b/main/streams/streams.c
+index 3c482f4c..d0ad5b72 100644
+--- a/main/streams/streams.c
++++ b/main/streams/streams.c
+@@ -1509,7 +1509,7 @@ PHPAPI int php_stream_sync(php_stream *stream, bool data_only)
+ 	return php_stream_set_option(stream, PHP_STREAM_OPTION_SYNC_API, op, NULL);
+ }
+ 
+-PHPAPI int php_stream_truncate_set_size(php_stream *stream, size_t newsize)
++PHPAPI int php_stream_truncate_set_size(php_stream *stream, zend_off_t newsize) /* GOPHPER: not size_t, as in php_streams.h. */
+ {
+ 	return php_stream_set_option(stream, PHP_STREAM_OPTION_TRUNCATE_API, PHP_STREAM_TRUNCATE_SET_SIZE, &newsize);
+ }

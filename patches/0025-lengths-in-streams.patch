@@ -1,0 +1,67 @@
+diff --git a/ext/standard/streamsfuncs.c b/ext/standard/streamsfuncs.c
+index 76a70f11..78f5636d 100644
+--- a/ext/standard/streamsfuncs.c
++++ b/ext/standard/streamsfuncs.c
+@@ -430,7 +430,7 @@ PHP_FUNCTION(stream_socket_recvfrom)
+ 		RETURN_THROWS();
+ 	}
+ 
+-	read_buf = zend_string_alloc(to_read, 0);
++	read_buf = zend_string_alloc(zend_long_to_size(to_read), 0);
+ 
+ 	php_stream_error_operation_begin();
+ 	recvd = php_stream_xport_recvfrom(stream, ZSTR_VAL(read_buf), to_read, (int)flags, NULL, NULL,
+@@ -496,7 +496,7 @@ PHP_FUNCTION(stream_get_contents)
+ 		}
+ 	}
+ 
+-	if ((contents = php_stream_copy_to_mem(stream, maxlen, 0))) {
++	if ((contents = php_stream_copy_to_mem(stream, maxlen < 0 ? PHP_STREAM_COPY_ALL : zend_long_to_size(maxlen), 0))) { /* GOPHPER: it may be above SIZE_MAX */
+ 		RETVAL_STR(contents);
+ 	} else {
+ 		RETVAL_EMPTY_STRING();
+@@ -537,7 +537,7 @@ PHP_FUNCTION(stream_copy_to_stream)
+ 		RETURN_FALSE;
+ 	}
+ 
+-	if (php_stream_copy_to_stream_ex(src, dest, maxlen, &len) != SUCCESS) {
++	if (php_stream_copy_to_stream_ex(src, dest, maxlen_is_null || maxlen < 0 ? PHP_STREAM_COPY_ALL : zend_long_to_size(maxlen), &len) != SUCCESS) {
+ 		RETVAL_FALSE;
+ 	} else {
+ 		RETVAL_LONG(len);
+@@ -860,7 +860,7 @@ PHP_FUNCTION(stream_select)
+ 		}
+ 
+ 		/* Windows, Solaris and BSD do not like microsecond values which are >= 1 sec */
+-		tv.tv_sec = (long)(sec + (usec / 1000000));
++		tv.tv_sec = (time_t)(sec + (usec / 1000000)); /* GOPHPER: long has 32 bits. */
+ 		tv.tv_usec = (long)(usec % 1000000);
+ 		tv_p = &tv;
+ 	}
+@@ -1430,7 +1430,7 @@ PHP_FUNCTION(stream_get_line)
+ 	}
+ 
+ 	php_stream_error_operation_begin();
+-	if ((buf = php_stream_get_record(stream, max_length, str, str_len))) {
++	if ((buf = php_stream_get_record(stream, zend_long_to_size(max_length), str, str_len))) {
+ 		RETVAL_STR(buf);
+ 	} else {
+ 		RETVAL_FALSE;
+@@ -1514,7 +1514,7 @@ PHP_FUNCTION(stream_set_write_buffer)
+ 		Z_PARAM_LONG(arg2)
+ 	ZEND_PARSE_PARAMETERS_END();
+ 
+-	buff = arg2;
++	buff = zend_long_to_size(arg2); /* GOPHPER: it may be above SIZE_MAX */
+ 
+ 	php_stream_error_operation_begin();
+ 	/* if buff is 0 then set to non-buffered */
+@@ -1575,7 +1575,7 @@ PHP_FUNCTION(stream_set_read_buffer)
+ 		Z_PARAM_LONG(arg2)
+ 	ZEND_PARSE_PARAMETERS_END();
+ 
+-	buff = arg2;
++	buff = zend_long_to_size(arg2); /* GOPHPER: it may be above SIZE_MAX */
+ 
+ 	php_stream_error_operation_begin();
+ 	/* if buff is 0 then set to non-buffered */

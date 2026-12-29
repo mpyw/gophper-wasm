@@ -1,0 +1,13 @@
+diff --git a/ext/random/random.c b/ext/random/random.c
+index fe417641..2ab73033 100644
+--- a/ext/random/random.c
++++ b/ext/random/random.c
+@@ -588,7 +588,7 @@ PHP_FUNCTION(random_bytes)
+ 		RETURN_THROWS();
+ 	}
+ 
+-	bytes = zend_string_alloc(size, 0);
++	bytes = zend_string_alloc(zend_long_to_size(size), 0);	/* GOPHPER: it may be above SIZE_MAX */
+ 
+ 	if (php_random_bytes_throw(ZSTR_VAL(bytes), size) == FAILURE) {
+ 		zend_string_release_ex(bytes, 0);

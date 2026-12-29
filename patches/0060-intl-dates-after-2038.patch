@@ -1,0 +1,13 @@
+diff --git a/ext/intl/dateformat/dateformat_parse.cpp b/ext/intl/dateformat/dateformat_parse.cpp
+index d71c3600..23b123ce 100644
+--- a/ext/intl/dateformat/dateformat_parse.cpp
++++ b/ext/intl/dateformat/dateformat_parse.cpp
+@@ -74,7 +74,7 @@ static void internal_parse_to_timestamp(IntlDateFormatter_object *dfo, const cha
+ 	INTL_METHOD_CHECK_STATUS( dfo, "Date parsing failed" );
+ 	/* Since return is in  sec. */
+ 	result = (double)timestamp / U_MILLIS_PER_SECOND;
+-	if (result > (double)LONG_MAX || result < (double)LONG_MIN) {
++	if (result > (double)ZEND_LONG_MAX || result < (double)ZEND_LONG_MIN) { /* GOPHPER: long has 32 bits. */
+ 		ZVAL_DOUBLE(return_value, result<0?ceil(result):floor(result));
+ 	} else {
+ 		ZVAL_LONG(return_value, (zend_long)result);

@@ -1,0 +1,22 @@
+diff --git a/ext/zip/php_zip.c b/ext/zip/php_zip.c
+index 5baecfc1..a983987c 100644
+--- a/ext/zip/php_zip.c
++++ b/ext/zip/php_zip.c
+@@ -1495,7 +1495,7 @@ PHP_FUNCTION(zip_entry_read)
+ 	}
+ 
+ 	if (zr_rsrc->zf) {
+-		buffer = zend_string_safe_alloc(1, len, 0, false);
++		buffer = zend_string_safe_alloc(1, zend_long_to_size(len), 0, false); /* GOPHPER: it may be above SIZE_MAX */
+ 		zip_int64_t n = zip_fread(zr_rsrc->zf, ZSTR_VAL(buffer), ZSTR_LEN(buffer));
+ 		if (n > 0) {
+ 			ZSTR_VAL(buffer)[n] = '\0';
+@@ -3158,7 +3158,7 @@ static void php_zip_get_from(INTERNAL_FUNCTION_PARAMETERS, int type) /* {{{ */
+ 		RETURN_FALSE;
+ 	}
+ 
+-	buffer = zend_string_safe_alloc(1, len, 0, false);
++	buffer = zend_string_safe_alloc(1, zend_long_to_size(len), 0, false); /* GOPHPER: it may be above SIZE_MAX */
+ 
+ 	/* zip_fread() may return short reads, a truncated entry must not pass for a complete one. */
+ 	zip_int64_t n = 0;

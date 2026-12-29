@@ -1,0 +1,14 @@
+diff --git a/main/php_main.h b/main/php_main.h
+index de2ace1c..ff1ae466 100644
+--- a/main/php_main.h
++++ b/main/php_main.h
+@@ -83,6 +83,9 @@ PHPAPI bool php_tsrm_startup(void);
+ 
+ #ifdef PHP_WIN32
+ #define PHP_OS_STR "WINNT"
++#elif defined(__wasi__) /* GOPHPER: the host's, from compat/gophper_sys.c */
++#define PHP_OS_STR gophper_os()
++extern const char *gophper_os(void);
+ #else
+ #define PHP_OS_STR PHP_OS
+ #endif

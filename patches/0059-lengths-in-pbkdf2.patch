@@ -1,0 +1,15 @@
+diff --git a/ext/hash/hash.c b/ext/hash/hash.c
+index 8a4e857c..1b9cce88 100644
+--- a/ext/hash/hash.c
++++ b/ext/hash/hash.c
+@@ -1037,7 +1037,9 @@ PHP_FUNCTION(hash_pbkdf2)
+ 
+ 	loops = (digest_length - 1) / ops->digest_size + 1;
+ 
+-	result = safe_emalloc(loops, ops->digest_size, 0);
++	/* GOPHPER: the size may be above SIZE_MAX. That has to fail as too much
++	 * memory, where safe_emalloc() would abort. */
++	result = emalloc(zend_long_to_size(loops > ZEND_LONG_MAX / (zend_long) ops->digest_size ? ZEND_LONG_MAX : loops * (zend_long) ops->digest_size));
+ 
+ 	computed_salt = safe_emalloc(salt_len, 1, 4);
+ 	memcpy(computed_salt, (unsigned char *) salt, salt_len);

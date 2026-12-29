@@ -1,0 +1,15 @@
+diff --git a/ext/gmp/php_gmp_int.h b/ext/gmp/php_gmp_int.h
+index d563a43b..da967da1 100644
+--- a/ext/gmp/php_gmp_int.h
++++ b/ext/gmp/php_gmp_int.h
+@@ -40,7 +40,9 @@ typedef struct _gmp_object {
+ PHP_GMP_API zend_class_entry *php_gmp_class_entry(void);
+ 
+ /* GMP and MPIR use different datatypes on different platforms */
+-#ifdef _WIN64
++/* GOPHPER: long has 32 bits here, and zend_long 64. compat/ has a gmp.h whose
++ * functions take the wide type, as on 64-bit Windows. */
++#if defined(_WIN64) || defined(__wasm32__)
+ typedef zend_long gmp_long;
+ typedef zend_ulong gmp_ulong;
+ #else
