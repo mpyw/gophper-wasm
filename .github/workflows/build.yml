@@ -72,6 +72,7 @@ jobs:
           path: |
             .build/deps
             .build/deps-src
+            .build/pecl
           key: deps-${{ runner.os }}-${{ hashFiles('scripts/env.sh', 'scripts/deps.sh', 'compat/**') }}
 
       - name: Fetch
