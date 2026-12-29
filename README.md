@@ -14,6 +14,14 @@ PHP as Go code: php-src, compiled to WebAssembly and translated to Go.
 [gophper](https://github.com/mpyw/gophper) runs this code.
 That is how gophper runs PHP from Go with no cgo.
 
+> [!NOTE]
+> **Despite the name, this module holds Go code, not Wasm.** [wasm2go](https://github.com/goccy/wasm2go) translated it.
+>
+> | Version | What it holds |
+> | --- | --- |
+> | v0.3.0 and later | Go code. It needs no Wasm runtime. |
+> | Up to v0.2.5 | Wasm files, for a runtime such as wazero |
+
 > [!WARNING]
 > This is an experiment. The ABI and the Go API will change, and PHP may be a release candidate.
 
