@@ -110,7 +110,7 @@ These C libraries are linked in:
 | phpredis | igbinary, msgpack, compression. It is patched for PHP 8.6. |
 
 > [!NOTE]
-> There is no gmp. GMP is under the LGPL, and this code goes into every program that uses it.
+> There is no gmp. bcmath has big numbers too.
 
 ### Versions inside
 
@@ -279,6 +279,8 @@ The ElePHPant was designed by Vincent Pontier.
 | Component | In | License | Text |
 | --- | --- | --- | --- |
 | PHP | PHP | BSD 3-Clause | `php.txt` |
+| libmbfl, in PHP | mbstring | LGPL 2.1 | `lgpl-2.1.txt` |
+| libbcmath, in PHP | bcmath | LGPL 2.1 | `lgpl-2.1.txt` |
 | zlib | PHP | zlib | `zlib.txt` |
 | libxml2 | PHP | MIT | `libxml2.txt` |
 | SQLite | PHP | Public domain | `sqlite.txt` |
@@ -299,3 +301,8 @@ The ElePHPant was designed by Vincent Pontier.
 | phpredis | redis | PHP License 3.01 | `phpredis.txt` |
 
 gd is based in part on the work of the Independent JPEG Group.
+
+> [!IMPORTANT]
+> PHP's own mbstring and bcmath contain two libraries under the LGPL 2.1.
+> Every PHP has them. Anyone who gets a program with gophper must be able to change them and build the program again.
+> Their source is in PHP's release, which `scripts/build.sh` builds. The changes to it are in `patches/`.

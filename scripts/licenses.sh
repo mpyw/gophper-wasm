@@ -17,6 +17,8 @@ fetch() { # name url
 }
 
 copy php "$PHP_SRC/LICENSE"
+# libmbfl and libbcmath, which PHP's mbstring and bcmath contain.
+copy lgpl-2.1 "$PHP_SRC/ext/mbstring/libmbfl/LICENSE"
 copy zlib "$SRC/zlib-$ZLIB_VERSION/LICENSE"
 copy libxml2 "$SRC/libxml2-$LIBXML2_VERSION/Copyright"
 copy openssl "$SRC/openssl-$OPENSSL_VERSION/LICENSE.txt"

@@ -41,7 +41,7 @@ Then run gophper's tests against this checkout, through a `go.work` that uses bo
 | Transpile php-src to Go with ccgo (modernc style) | ccgo is C only. ICU (`intl`) is C++, so `intl` would be impossible. |
 | wazero | It compiled PHP on each machine, 12 s the first time, and took 0.18 s to start even from its cache. `testdata/bench.php` took twice as long. |
 | Extensions as files, loaded at run time | wasm2go translates whole modules. A user's own extension would need the translator and 7 minutes. |
-| gmp | GMP is under the LGPL. As a file it reached only those who installed it. Built in, it is in every program that imports gophper. A gmp on Go's `math/big` would be free of that. |
+| GNU MP for gmp | It is under the LGPL. libmbfl and libbcmath, inside PHP, are too, so this alone is no reason. But each such library is one more that users must be able to change. |
 | Newer Go for wasm2go | It reads the listings of the Go compiler, and refuses versions it does not know. The code it writes builds with newer ones. |
 | No `scripts/stackguard` | Freeing an array nested 5 million levels deep ended the whole Go process, which no `recover` stops. A script can lift `memory_limit` and do that. |
 | `php/base` on Windows as wasm2go writes it | Its memory there is on the Go heap with no guard, so an out-of-bounds access corrupts the process. `scripts/translate/` adds a guarded one. |
