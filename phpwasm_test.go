@@ -32,8 +32,11 @@ func (host) Fn_request(*base.Module, int32)       {}
 func (host) Umask(*base.Module) int32             { return 0o22 }
 func (host) Create_mode(*base.Module, int32)      {}
 
-// Process_id, Tty_mode and Path_stat answer with an error, as a host without them does.
+// The rest answers with an error, as a host without them does.
 func (host) Process_id(*base.Module, int32, int32, int32) int32       { return -52 }
+func (host) Host_name(*base.Module, int32, int32) int32               { return -52 }
+func (host) Host_uname(*base.Module, int32, int32) int32              { return -52 }
+func (host) Stdio_stat(*base.Module, int32, int32) int32              { return 52 }
 func (host) Tty_mode(*base.Module, int32, int32) int32                { return 52 }
 func (host) Path_stat(*base.Module, int32, int32, int32, int32) int32 { return 52 }
 
